@@ -55,3 +55,15 @@ test('потолок: ниши и короба с вкладки «Потоло�
   assert.strictEqual(r(Math.hypot(b.poly[1][0] - b.poly[0][0], b.poly[1][1] - b.poly[0][1])), 1.5);
   assert.deepStrictEqual(run('v3CeilStrips({ plan: { x: 0, y: 0 }, measure: { walls: ["4", "3", "4", "3"] } })'), []);
 });
+
+test('уровни потолка (ceil3d): поле выше, зоны ниже и углубление — со сдвигом комнаты на плане; без ceil3d — нет', () => {
+  const run = setup();
+  const lv = run('v3Levels({ plan: { x: 10, y: 5 }, measure: { ceil3d: { up: "0,2", low: [[[0, 0], [2, 0], [2, 1]]], recess: [{ rect: [1, 1, 3, 2], r: "0,3", h: "0,07" }] } } })');
+  assert.strictEqual(r(lv.up), 0.2);
+  assert.strictEqual(lv.cornice, true);
+  assert.deepStrictEqual(lv.low, [[[10, 5], [12, 5], [12, 6]]]);
+  assert.strictEqual(r(lv.recess[0].h), 0.07);
+  const xs = lv.recess[0].pts.map(p => p[0]), ys = lv.recess[0].pts.map(p => p[1]);
+  assert.deepStrictEqual([r(Math.min(...xs)), r(Math.max(...xs)), r(Math.min(...ys)), r(Math.max(...ys))], [11, 13, 6, 7]);
+  assert.strictEqual(run('v3Levels({ plan: { x: 0, y: 0 }, measure: { walls: ["4"] } })'), null);
+});

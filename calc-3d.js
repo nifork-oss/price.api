@@ -1,6 +1,7 @@
 // Кабинет мастера — 3D-модель помещений по плану квартиры: пол, стены, двери, окна, балконные блоки.
 // Контуры — из плана квартиры (flatItems), проёмы и высоты — как в «Рулетке» (openingSpan, openingVert, wallHeightOf).
 // Закарнизные ниши и короба — с вкладки «Потолок» (ceilElStrips): ниша уходит вверх, короб свисает вниз.
+// Уровни потолка (measure.ceil3d): поле выше полос на up, карниз по краю поля, зоны ниже (low), углубления (recess).
 // «Внутри» — вид с высоты глаз: осмотреться пальцем, перейти — касанием пола; потолок виден только снизу.
 // Оси: x плана → x сцены, y плана (вниз) → z сцены, высота — y сцены; вид сверху совпадает с 2D-планом.
 (function () {
@@ -72,6 +73,84 @@ function wallSegment(parent, a, b, t0, t1, y0, y1, thickness, material) {
   const t = (t0 + t1) / 2;
   addBox(parent, t1 - t0, y1 - y0, thickness, a[0] + ux * t, (y0 + y1) / 2, a[1] + uz * t, -Math.atan2(uz, ux), material);
 }
+// Уровни потолка из замера в координатах плана квартиры:
+// measure.ceil3d = { up: '0,2', cornice: true, low: [[[x, y], …], …], recess: [{ rect: [x0, y0, x1, y1], r: '0,45', h: '0,07' }] }
+// (точки — как на чертеже замера, от его первого угла). Без ceil3d потолок плоский, коробы свисают вниз.
+function v3Num(v) { const n = typeof v === 'number' ? v : (typeof mNum === 'function' ? mNum(v) : parseFloat(String(v || '').replace(',', '.'))); return n > 0 ? n : 0; }
+function v3RoundRect(x0, y0, x1, y1, r) {
+  const out = [], seg = 6;
+  r = Math.max(0, Math.min(r, (x1 - x0) / 2, (y1 - y0) / 2));
+  const corner = (cx, cy, a0) => { for (let k = 0; k <= seg; k++) { const a = a0 + k / seg * Math.PI / 2; out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]); } };
+  corner(x1 - r, y0 + r, -Math.PI / 2); corner(x1 - r, y1 - r, 0); corner(x0 + r, y1 - r, Math.PI / 2); corner(x0 + r, y0 + r, Math.PI);
+  return out;
+}
+function v3Levels(room) {
+  const c = room && room.measure && room.measure.ceil3d, plan = room && room.plan;
+  if (!c || typeof c !== 'object' || !plan) return null;
+  const sh = q => Array.isArray(q) && q.length === 2 && isFinite(q[0]) && isFinite(q[1]) ? [Number(q[0]) + plan.x, Number(q[1]) + plan.y] : null;
+  const poly = list => { const p = (Array.isArray(list) ? list : []).map(sh); return p.length >= 3 && p.every(Boolean) ? p : null; };
+  const recess = (Array.isArray(c.recess) ? c.recess : []).map(e => {
+    const h = Math.min(0.5, v3Num(e && e.h) || 0.05);
+    if (e && Array.isArray(e.rect) && e.rect.length === 4 && e.rect.every(isFinite)) {
+      const [x0, y0, x1, y1] = e.rect.map(Number);
+      return { pts: v3RoundRect(Math.min(x0, x1) + plan.x, Math.min(y0, y1) + plan.y, Math.max(x0, x1) + plan.x, Math.max(y0, y1) + plan.y, v3Num(e.r)), h };
+    }
+    const p = poly(e && e.pts);
+    return p ? { pts: p, h } : null;
+  }).filter(Boolean);
+  return { up: Math.min(1, v3Num(c.up)), cornice: c.cornice !== false, low: (Array.isArray(c.low) ? c.low : []).map(poly).filter(Boolean), recess };
+}
+// Карниз по краю поля: кандидаты — стены, кромки коробов, края зон ниже; остаются куски, за которыми поле
+function v3Cornice(parent, roomPts, strips, lv, FIELD, mats) {
+  const boxes = strips.filter(st => st.type === 'box').map(st => st.poly), niches = strips.filter(st => st.type === 'niche').map(st => st.poly);
+  const inField = (x, z) => inPoly(x, z, roomPts) && !boxes.some(p => inPoly(x, z, p)) && !lv.low.some(p => inPoly(x, z, p)) && !niches.some(p => inPoly(x, z, p));
+  const cand = [];
+  const ccw = flatArea2(roomPts) > 0;
+  for (let i = 0; i < roomPts.length; i++) {
+    const a = roomPts[i], b = roomPts[(i + 1) % roomPts.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (l < 0.05) continue;
+    const ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l;
+    cand.push({ a, b, n: ccw ? [-uz, ux] : [uz, -ux], shift: WALL / 2 });
+  }
+  const edges = (p, outward) => {
+    const c = flatArea2(p) > 0;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[i], b = p[(i + 1) % p.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (l < 0.02) continue;
+      const ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l, inn = c ? [-uz, ux] : [uz, -ux];
+      cand.push({ a, b, n: outward ? [-inn[0], -inn[1]] : inn, shift: 0 });
+    }
+  };
+  boxes.forEach(p => edges(p, true));
+  lv.low.forEach(p => edges(p, true));
+  const prof = [[0, -0.17], [0.03, -0.1], [0.08, -0.04], [0.15, 0]];   // сечение карниза: от стенки к потолку
+  const pos = [];
+  cand.forEach(({ a, b, n, shift }) => {
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]), steps = Math.max(1, Math.round(l / 0.05));
+    let run = null;
+    const flush = (t1) => {
+      if (!run || t1 - run < 0.04) { run = null; return; }
+      const p0 = [a[0] + (b[0] - a[0]) * run / l, a[1] + (b[1] - a[1]) * run / l], p1 = [a[0] + (b[0] - a[0]) * t1 / l, a[1] + (b[1] - a[1]) * t1 / l];
+      for (let k = 0; k < prof.length - 1; k++) {
+        const v = (p, q) => [p[0] + n[0] * (shift + q[0]), FIELD + q[1], p[1] + n[1] * (shift + q[0])];
+        const A = v(p0, prof[k]), B = v(p1, prof[k]), C = v(p1, prof[k + 1]), D = v(p0, prof[k + 1]);
+        pos.push(...A, ...B, ...C, ...A, ...C, ...D);
+      }
+      run = null;
+    };
+    for (let k = 0; k < steps; k++) {
+      const t0 = k / steps * l, t1 = (k + 1) / steps * l, tm = (t0 + t1) / 2;
+      const mx = a[0] + (b[0] - a[0]) * tm / l + n[0] * (shift + 0.08), mz = a[1] + (b[1] - a[1]) * tm / l + n[1] * (shift + 0.08);
+      if (inField(mx, mz)) { if (run === null) run = t0; } else flush(t0);
+    }
+    flush(l);
+  });
+  if (!pos.length) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  parent.add(new THREE.Mesh(g, mats.cornice));
+}
 // дверное полотно, приоткрытое внутрь комнаты (на 80°) — сквозь проём видно соседнюю комнату
 function addDoorLeaf(parent, a, b, t0, t1, h, inner, material) {
   const w = t1 - t0;
@@ -100,9 +179,17 @@ function v3CeilStrips(room) {
     try { list = ceilElStrips(m, el, g); } catch (e) { list = []; }
     list.forEach(p => {
       if (!p.poly || p.poly.some(q => !q)) return;
-      out.push({ type: el.type === 'box' ? 'box' : 'niche', h: Math.min(1.2, h), light: !!el.light,
+      out.push({ type: el.type === 'box' ? 'box' : 'niche', h: Math.min(1.2, h), light: !!el.light, wall: p.i, n: p.n, w: mNum(el.w),
         poly: p.poly.map(([x, y]) => [x + plan.x, y + plan.y]), cutA: p.cutA, cutB: p.cutB });
     });
+  });
+  // короб на той же стене, что и ниша, начинается за нишей — иначе закрывает её
+  out.filter(b => b.type === 'box').forEach(b => {
+    const nw = Math.max(0, ...out.filter(n => n.type === 'niche' && n.wall === b.wall).map(n => n.w));
+    if (!(nw > 0) || !(b.w > nw) || !b.n) return;
+    const [s0, s1] = b.poly;
+    b.poly[0] = [s0[0] + b.n[0] * nw, s0[1] + b.n[1] * nw];
+    b.poly[1] = [s1[0] + b.n[0] * nw, s1[1] + b.n[1] * nw];
   });
   return out;
 }
@@ -131,23 +218,24 @@ function v3Strip(parent, p, q, y0, y1, material) {
   if (len < 0.01) return;
   wallSegment(parent, p, q, 0, len, y0, y1, 0.02, material);
 }
-function addCeilEl(parent, st, CH, mats) {
+function addCeilEl(parent, st, CH, mats, up = 0) {
   const [s0, s1, b, a] = st.poly;
   const flat = (pts, y, material) => {
     const mesh = new THREE.Mesh(new THREE.ShapeGeometry(v3Shape(pts)), material);
     mesh.rotation.x = -Math.PI / 2; mesh.position.y = y; parent.add(mesh); return mesh;
   };
   if (st.type === 'niche') {
-    const top = CH + st.h;
+    const top = Math.max(CH + st.h, CH + up + 0.05), base = CH + up;
     flat(st.poly, top, mats.nicheTop);                               // потолок ниши
     wallSegment(parent, s0, s1, 0, Math.hypot(s1[0] - s0[0], s1[1] - s0[1]), CH - 0.01, top, WALL, mats.wall); // стена в нише
-    v3Strip(parent, a, b, CH, top, mats.ceilEdge);                   // стенка ниши
-    if (st.cutA) v3Strip(parent, s0, a, CH, top, mats.ceilEdge);
-    if (st.cutB) v3Strip(parent, s1, b, CH, top, mats.ceilEdge);
+    v3Strip(parent, a, b, base, top, mats.ceilEdge);                 // стенка ниши
+    if (st.cutA) v3Strip(parent, s0, a, base, top, mats.ceilEdge);
+    if (st.cutB) v3Strip(parent, s1, b, base, top, mats.ceilEdge);
     if (st.light) v3Light(parent, st, top - 0.015, mats);
   } else {
-    const bottom = CH - st.h;
-    const geo = new THREE.ExtrudeGeometry(v3Shape(st.poly), { depth: st.h, bevelEnabled: false });
+    // с уровнями (ceil3d.up) короб — полоса нижнего уровня: от стен до поля; иначе свисает с потолка
+    const bh = up > 0 ? up : st.h, bottom = up > 0 ? CH : CH - st.h;
+    const geo = new THREE.ExtrudeGeometry(v3Shape(st.poly), { depth: bh, bevelEnabled: false });
     const box = new THREE.Mesh(geo, mats.ceilBox);
     box.rotation.x = -Math.PI / 2; box.position.y = bottom; box.receiveShadow = true;
     parent.add(box);
@@ -201,11 +289,29 @@ function addRoom(parent, item, source, mats) {
   // потолок: виден снизу, изнутри; сверху (в обзоре) прозрачен и тени не даёт
   const CH = Number.isFinite(minH) ? minH : 2.7;
   const strips = v3CeilStrips(source);
+  const lv = v3Levels(source);
+  const up = lv ? lv.up : 0, FIELD = CH + up;
+  // поле выше стен: стены под ним — до поля (полосы и зоны ниже их закрывают)
+  if (up > 0) for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const H = Math.max(1.8, Math.min(6, wallHeightOf(m, i) || 2.7));
+    if (len >= 0.03 && H < FIELD) wallSegment(parent, a, b, 0, len, H - 0.01, FIELD, WALL, mats.wall);
+  }
   strips.filter(st => st.type === 'niche').forEach(st => shape.holes.push(v3Path(v3Inset(st.poly, 0.004))));
+  if (lv) lv.recess.forEach(r => shape.holes.push(v3Path(r.pts)));
   const ceil = new THREE.Mesh(new THREE.ShapeGeometry(shape), mats.ceil);
-  ceil.rotation.x = -Math.PI / 2; ceil.position.y = CH;
+  ceil.rotation.x = -Math.PI / 2; ceil.position.y = FIELD;
   parent.add(ceil);
-  strips.forEach(st => addCeilEl(parent, st, CH, mats));
+  strips.forEach(st => addCeilEl(parent, st, CH, mats, up));
+  if (lv) {
+    const solid = (poly, y0, h, material) => {
+      const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(v3Shape(poly), { depth: h, bevelEnabled: false }), material);
+      mesh.rotation.x = -Math.PI / 2; mesh.position.y = y0; parent.add(mesh);
+    };
+    if (up > 0) lv.low.forEach(poly => solid(poly, CH, up, mats.ceilBox));       // зоны ниже поля (прихожая)
+    lv.recess.forEach(r => solid(r.pts, FIELD, r.h, mats.recess));             // углубление (овал) — видно изнутри
+    if (up > 0 && lv.cornice) v3Cornice(parent, pts, strips, lv, FIELD, mats);
+  }
   // подпись над комнатой: название и площадь
   const p = flatLabelPoint(pts);
   const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 128;
@@ -248,6 +354,8 @@ function buildScene() {
     nicheTop: new THREE.MeshStandardMaterial({ color: 0xcfcac1, roughness: 1, side: THREE.BackSide }),
     ceilEdge: new THREE.MeshStandardMaterial({ color: 0xd9d4ca, roughness: 1 }),
     ceilBox: new THREE.MeshStandardMaterial({ color: 0xdcd6cb, roughness: 1, side: THREE.DoubleSide }),
+    recess: new THREE.MeshStandardMaterial({ color: 0xf3efe6, emissive: 0x2a2a28, roughness: 1, side: THREE.BackSide }),
+    cornice: new THREE.MeshStandardMaterial({ color: 0xf6f3ec, emissive: 0x1e1d1b, roughness: 0.8, side: THREE.DoubleSide }),
     light: new THREE.MeshBasicMaterial({ color: 0xffc04d }),
     glass: new THREE.MeshStandardMaterial({ color: 0x6fb2e0, transparent: true, opacity: 0.5, roughness: 0.2 }),
   };
@@ -350,8 +458,8 @@ function bindInside(el) {
   el.addEventListener('pointermove', e => {
     if (!inside || !look || ptrs.size !== 1) return;
     const k = 2.4 / Math.max(300, el.clientHeight);
-    // куда ведёт палец, туда и поворачивается взгляд
-    yaw -= (e.clientX - look.x) * k; pitch -= (e.clientY - look.y) * k;
+    // картинка едет вслед за пальцем, как панорама
+    yaw += (e.clientX - look.x) * k; pitch += (e.clientY - look.y) * k;
     pitch = Math.max(-1.35, Math.min(1.35, pitch));
     look.x = e.clientX; look.y = e.clientY; placeEye();
   });
@@ -461,6 +569,7 @@ function install() {
 }
 window.v3OpeningParts = v3OpeningParts;   // для проверок
 window.v3CeilStrips = v3CeilStrips;
+window.v3Levels = v3Levels;
 window.v3Debug = () => ({ camera, set: (x, z, y, p) => { camera.position.set(x, EYE, z); yaw = y; pitch = p; placeEye(); } });
 window.open3D = open3D;
 window.close3D = close3D;
