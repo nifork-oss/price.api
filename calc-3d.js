@@ -109,11 +109,13 @@ function v3Levels(room) {
   }).filter(Boolean);
   // арки: проём от a до b (по оси простенка), толщина t, верх top, скругление углов r; над аркой — стена до поля
   const arches = (Array.isArray(c.arches) ? c.arches : []).map(e => {
-    const a = sh(e && e.a), b = sh(e && e.b);
+    const line = e?.flush || e;
+    const a = sh(line?.a), b = sh(line?.b);
     if (!a || !b || Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.3) return null;
-    return { a, b, t: v3Num(e.t) || 0.2, top: v3Num(e.top) || 2.2, r: v3Num(e.r) };
+    return { a, b, flush: !!e.flush, t: v3Num(line.t) || v3Num(e.t) || 0.2, top: v3Num(e.top) || 2.2, r: v3Num(e.r) };
   }).filter(Boolean);
-  return { profile: c.corniceMm, up: Math.min(1, v3Num(c.up)), cornice: c.cornice !== false, low: (Array.isArray(c.low) ? c.low : []).map(poly).filter(Boolean), recess, arches };
+  const noTrim = (Array.isArray(c.noCornice) ? c.noCornice : []).map(poly).filter(Boolean);
+  return { noTrim, profile: c.corniceMm, up: Math.min(1, v3Num(c.up)), cornice: c.cornice !== false, low: (Array.isArray(c.low) ? c.low : []).map(poly).filter(Boolean), recess, arches };
 }
 // Перемычка над аркой: стена от скруглённого верха проёма до потолка
 function v3Arch(parent, ar, ceilY, material) {
@@ -163,7 +165,7 @@ function v3Cornice(parent, roomPts, strips, lv, FIELD, mats) {
     const a = roomPts[(i+roomPts.length-1)%roomPts.length], b = roomPts[(i+1)%roomPts.length];
     return add(p,bisector(normal(a,p),normal(p,b)),sign*WALL/2);
   });
-  const blocked = [...boxes,...lv.low,...niches,...archFeet];
+  const blocked = [...boxes,...lv.low,...niches,...archFeet,...(lv.noTrim || [])];
   const field = p => inPoly(...p,walls) && !blocked.some(poly => inPoly(...p,poly));
   const edges = [];
   for (const poly of [walls,...blocked]) {
@@ -408,8 +410,41 @@ function v3Frames(parent, pts, m, material) {
   parent.add(mesh);
 }
 
+// Выравнивание только в 3D: подгоняем торцы простенков под две грани
+// перемычки. При большем расхождении оставляем исходный контур.
+function v3FlushArches(points, arches) {
+  if (!arches?.some(ar=>ar.flush)) return points;
+  const pts=points.map(p=>p.slice()), n=pts.length;
+  for (const ar of arches) {
+    if (!ar.flush) continue;
+    const dx=ar.b[0]-ar.a[0], dz=ar.b[1]-ar.a[1], len=Math.hypot(dx,dz);
+    const ux=dx/len, uz=dz/len;
+    const changes=new Map();
+    for (const p of [ar.a,ar.b]) {
+      const along=q=>(q[0]-p[0])*ux+(q[1]-p[1])*uz;
+      const across=q=>(q[1]-p[1])*ux-(q[0]-p[0])*uz;
+      const i=pts.findIndex((a,k)=>{
+        const b=pts[(k+1)%n];
+        return Math.abs(along(a))<0.001 && Math.abs(along(b))<0.001 &&
+          across(a)*across(b)<0 && [a,b].every(q=>Math.abs(Math.abs(across(q))-ar.t/2)<0.025);
+      });
+      if (i<0) { changes.clear(); break; }
+      for (const [k,j] of [[i,(i+n-1)%n],[(i+1)%n,(i+2)%n]]) {
+        const d=across(pts[k]), target=Math.sign(d)*ar.t/2;
+        for (const index of [k,j]) {
+          const delta=target-across(pts[index]);
+          if (Math.abs(delta)<0.025) changes.set(index,[pts[index][0]-uz*delta,pts[index][1]+ux*delta]);
+        }
+      }
+    }
+    for (const [k,p] of changes) pts[k]=p;
+  }
+  return pts;
+}
+
 function addRoom(parent, item, source, mats) {
-  const pts = item.pts || [];
+  const lv = v3Levels(source);
+  const pts = v3FlushArches(item.pts || [], lv?.arches);
   if (pts.length < 3 || !item.closed) return;
   const shape = new THREE.Shape();
   shape.moveTo(pts[0][0], -pts[0][1]);
@@ -450,7 +485,6 @@ function addRoom(parent, item, source, mats) {
   // потолок: виден снизу, изнутри; сверху (в обзоре) прозрачен и тени не даёт
   const CH = Number.isFinite(minH) ? minH : 2.7;
   const strips = v3CeilStrips(source);
-  const lv = v3Levels(source);
   const up = lv ? lv.up : 0, FIELD = CH + up;
   // поле выше стен: стены под ним — до поля (полосы и зоны ниже их закрывают)
   if (up > 0) for (let i = 0; i < pts.length; i++) {
