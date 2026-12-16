@@ -10,7 +10,7 @@ const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js
 const ORBIT_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js';
 let renderer, scene, camera, controls, frame, host, resizeObserver, dirty = false;
 let threeReady = null;
-let lights = null, wallMaterial = null;
+let lights = null, wallMaterial = null, roofs = [];
 let inside = false, floors = [], labels = [], yaw = 0, pitch = 0, walk = null, look = null;
 const EYE = 1.6;
 const WALL = 0.12;
@@ -71,7 +71,7 @@ function addBox(parent, length, height, depth, x, y, z, angle, material, joins) 
     }
     mesh.geometry.computeVertexNormals();
   }
-  mesh.position.set(x, y, z); mesh.rotation.y = angle; mesh.castShadow = true; mesh.receiveShadow = true;
+  mesh.position.set(x, y, z); mesh.rotation.y = angle; mesh.castShadow = mesh.receiveShadow = !material.transparent;
   parent.add(mesh);
 }
 // кусок стены от t0 до t1 вдоль стены a→b, от y0 до y1 по высоте
@@ -304,7 +304,7 @@ function addCeilEl(parent, st, CH, mats, up = 0) {
   };
   if (st.type === 'niche') {
     const top = Math.max(CH + st.h, CH + up + 0.05), base = CH + up;
-    flat(st.poly, top, mats.nicheTop);                               // потолок ниши
+    roofs.push(flat(st.poly, top, mats.nicheTop));                               // потолок ниши
     wallSegment(parent, s0, s1, 0, Math.hypot(s1[0] - s0[0], s1[1] - s0[1]), CH - 0.01, top, WALL, mats.wall); // стена в нише
     v3Strip(parent, a, b, base, top, mats.ceilEdge);                 // стенка ниши
     if (st.cutA) v3Strip(parent, s0, a, base, top, mats.ceilEdge);
@@ -408,11 +408,13 @@ function addRoom(parent, item, source, mats) {
   const ceil = new THREE.Mesh(new THREE.ShapeGeometry(shape), mats.ceil);
   ceil.rotation.x = -Math.PI / 2; ceil.position.y = FIELD;
   parent.add(ceil);
+  roofs.push(ceil);
   strips.forEach(st => addCeilEl(parent, st, CH, mats, up));
   if (lv) {
     const solid = (poly, y0, h, material) => {
       const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(v3Shape(poly), { depth: h, bevelEnabled: false }), material);
       mesh.rotation.x = -Math.PI / 2; mesh.position.y = y0; parent.add(mesh);
+      if (material === mats.recess) roofs.push(mesh);
     };
     if (up > 0) lv.low.forEach(poly => solid(poly, CH, up, mats.ceilBox));       // зоны ниже поля (прихожая)
     lv.recess.forEach(r => solid(r.pts, FIELD, r.h, mats.recess));             // углубление (овал) — видно изнутри
@@ -434,7 +436,7 @@ function addRoom(parent, item, source, mats) {
 }
 function disposeScene() {
   if (!scene) return;
-  floors = []; labels = []; wallMaterial = null;
+  floors = []; labels = []; wallMaterial = null; roofs = [];
   scene.traverse(o => {
     if (o.geometry) o.geometry.dispose();
     if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(mm => { if (mm.map) mm.map.dispose(); mm.dispose(); });
@@ -443,6 +445,7 @@ function disposeScene() {
 function v3Closed() { return (typeof flatItems === 'function' ? flatItems() : []).filter(it => it.closed && (it.pts || []).length >= 3); }
 function buildScene() {
   disposeScene();
+  renderer.shadowMap.needsUpdate = true;
   setInside(false);
   scene = new THREE.Scene(); scene.background = new THREE.Color(0xe9edf2);
   const hemi = new THREE.HemisphereLight(0xffffff, 0x8a929c, 0.75), amb = new THREE.AmbientLight(0xffffff, 0);
@@ -452,19 +455,19 @@ function buildScene() {
   const lamp = new THREE.PointLight(0xfff4e0, 0, 0, 1);
   camera.add(lamp); lamp.position.set(0, 0.4, 0); scene.add(camera);
   lights = { hemi, amb, sun, lamp };
-  sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.03;
+  sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); sun.shadow.bias = -0.00035; sun.shadow.normalBias = 0.018;
   scene.add(sun, sun.target);
   const mats = {
     floor: mat(0xd9cbb0), wall: mat(0xf2efe8), door: mat(0x9a6b45),
     // потолок освещён снизу слабо — подсвечиваем его сам, чтобы не был серым
-    ceil: new THREE.MeshStandardMaterial({ color: 0xfbfbfa, emissive: 0x2a2a28, roughness: 1, side: THREE.BackSide }),
+    ceil: new THREE.MeshStandardMaterial({ color: 0xfbfbfa, emissive: 0x171715, roughness: 1, side: THREE.BackSide }),
     nicheTop: new THREE.MeshStandardMaterial({ color: 0xcfcac1, roughness: 1, side: THREE.BackSide }),
     ceilEdge: new THREE.MeshStandardMaterial({ color: 0xd9d4ca, roughness: 1 }),
     ceilBox: new THREE.MeshStandardMaterial({ color: 0xdcd6cb, roughness: 1, side: THREE.DoubleSide }),
-    recess: new THREE.MeshStandardMaterial({ color: 0xf3efe6, emissive: 0x2a2a28, roughness: 1, side: THREE.BackSide }),
-    cornice: new THREE.MeshStandardMaterial({ color: 0xf6f3ec, emissive: 0x1e1d1b, roughness: 0.8, side: THREE.DoubleSide }),
+    recess: new THREE.MeshStandardMaterial({ color: 0xf3efe6, emissive: 0x212120, roughness: 1, side: THREE.BackSide }),
+    cornice: new THREE.MeshStandardMaterial({ color: 0xf6f3ec, emissive: 0x141311, roughness: 0.8, side: THREE.DoubleSide }),
     light: new THREE.MeshBasicMaterial({ color: 0xffc04d }),
-    glass: new THREE.MeshStandardMaterial({ color: 0x6fb2e0, transparent: true, opacity: 0.5, roughness: 0.2 }),
+    glass: new THREE.MeshStandardMaterial({ color: 0x6fb2e0, transparent: true, opacity: 0.5, roughness: 0.75 }),
   };
   wallMaterial = mats.wall;
   const group = new THREE.Group(); scene.add(group);
@@ -480,8 +483,9 @@ function buildScene() {
     const grid = new THREE.GridHelper(max * 3, Math.max(10, Math.round(max * 3)), 0xa9b2bd, 0xd2d7dd);
     grid.position.set(center.x, -0.005, center.z); scene.add(grid);
     // тени — по размеру плана
-    const sc = sun.shadow.camera; sc.left = sc.bottom = -max; sc.right = sc.top = max; sc.near = 0.5; sc.far = max * 6; sc.updateProjectionMatrix();
-    sun.position.set(center.x + max * 0.8, max * 2, center.z + max * 0.6); sun.target.position.copy(center);
+    const sc = sun.shadow.camera; const extent = Math.hypot(size.x, size.y, size.z) / 2 + 0.5;
+    sc.left = sc.bottom = -extent; sc.right = sc.top = extent; sc.near = 0.5; sc.far = max * 6; sc.updateProjectionMatrix();
+    sun.position.set(center.x + max * 2, max * 0.92, center.z + max * 0.5); sun.target.position.copy(center);
     // обзор: сбоку-сверху, весь план в кадре (на узком экране — дальше)
     const fit = max * 1.25 / Math.min(1, camera.aspect);
     camera.position.set(center.x + fit * 0.55, fit * 0.95, center.z + fit * 0.85);
@@ -503,9 +507,12 @@ function setInside(on) {
   labels.forEach(l => { l.visible = !on; });
   // внутри — ровный «комнатный» свет: солнце сквозь потолок не слепит пол, потолок не тёмный
   if (lights) {
-    lights.sun.intensity = on ? 0.12 : 0.55; lights.sun.castShadow = !on;
-    lights.hemi.intensity = on ? 0.5 : 0.75; lights.hemi.groundColor.set(on ? 0xd9d3c8 : 0x8a929c);
-    lights.amb.intensity = on ? 0.22 : 0; lights.lamp.intensity = on ? 0.3 : 0;
+    // Крыша закрывает прямой свет внутри, но не затеняет открытый план в обзоре.
+    roofs.forEach(roof => { roof.castShadow = on; });
+    renderer.shadowMap.needsUpdate = true;
+    lights.sun.intensity = on ? 0.22 : 0.48;
+    lights.hemi.intensity = on ? 0.52 : 0.72; lights.hemi.groundColor.set(on ? 0xd9d3c8 : 0x8a929c);
+    lights.amb.intensity = on ? 0.19 : 0; lights.lamp.intensity = on ? 0.18 : 0;
   }
   if (camera) { camera.fov = on ? 70 : 45; camera.updateProjectionMatrix(); }
   if (host) {
@@ -624,7 +631,9 @@ async function open3D() {
   renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(stage.clientWidth, stage.clientHeight);
-  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // Стены и солнце неподвижны. Для поворота камеры пересчёт теней не нужен.
+  renderer.shadowMap.autoUpdate = false;
   stage.appendChild(renderer.domElement);
   camera = new THREE.PerspectiveCamera(45, stage.clientWidth / Math.max(1, stage.clientHeight), 0.05, 500);
   controls = new THREE.OrbitControls(camera, renderer.domElement);
