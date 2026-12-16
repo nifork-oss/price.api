@@ -59,19 +59,28 @@ function v3OpeningParts(o, len, wallH) {
 function mat(color, roughness = 0.9) {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
 }
-function addBox(parent, length, height, depth, x, y, z, angle, material) {
+function addBox(parent, length, height, depth, x, y, z, angle, material, joins) {
   if (!(length > 0.001 && height > 0.001 && depth > 0.001)) return;
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(length, height, depth), material);
+  if (joins) {
+    // Продлеваем только наружную грань до биссектрисы угла.
+    const pos = mesh.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x0 = pos.getX(i), z0 = pos.getZ(i);
+      pos.setX(i, x0 < 0 ? x0 - Math.max(0, z0 * joins[0]) : x0 + Math.max(0, z0 * joins[1]));
+    }
+    mesh.geometry.computeVertexNormals();
+  }
   mesh.position.set(x, y, z); mesh.rotation.y = angle; mesh.castShadow = true; mesh.receiveShadow = true;
   parent.add(mesh);
 }
 // кусок стены от t0 до t1 вдоль стены a→b, от y0 до y1 по высоте
-function wallSegment(parent, a, b, t0, t1, y0, y1, thickness, material) {
+function wallSegment(parent, a, b, t0, t1, y0, y1, thickness, material, joins) {
   if (t1 - t0 < 0.008 || y1 - y0 < 0.008) return;
   const dx = b[0] - a[0], dz = b[1] - a[1];
   const len = Math.hypot(dx, dz), ux = dx / len, uz = dz / len;
   const t = (t0 + t1) / 2;
-  addBox(parent, t1 - t0, y1 - y0, thickness, a[0] + ux * t, (y0 + y1) / 2, a[1] + uz * t, -Math.atan2(uz, ux), material);
+  addBox(parent, t1 - t0, y1 - y0, thickness, a[0] + ux * t, (y0 + y1) / 2, a[1] + uz * t, -Math.atan2(uz, ux), material, joins && [t0 < 1e-6 ? joins[0] : 0, t1 > len - 1e-6 ? joins[1] : 0]);
 }
 // Уровни потолка из замера в координатах плана квартиры:
 // measure.ceil3d = { up: '0,2', cornice: true, low: [[[x, y], …], …], recess: [{ rect: [x0, y0, x1, y1], r: '0,45', h: '0,07' }] }
@@ -300,6 +309,34 @@ function v3Light(parent, st, y, mats) {
   const p = [a[0] + (s0[0] - a[0]) * t, a[1] + (s0[1] - a[1]) * t], q = [b[0] + (s1[0] - b[0]) * t, b[1] + (s1[1] - b[1]) * t];
   wallSegment(parent, p, q, 0, Math.hypot(q[0] - p[0], q[1] - p[1]), y - 0.01, y, 0.025, mats.light);
 }
+// Срезы стен в локальной системе сегмента. Ограничиваем вылет на острых углах.
+function v3WallJoins(pts, i) {
+  const n = pts.length;
+  function cut(k) {
+    const a = pts[(k+n-1)%n], b = pts[k%n], c = pts[(k+1)%n];
+    const x = b[0]-a[0], z = b[1]-a[1], u = c[0]-b[0], v = c[1]-b[1];
+    const d = Math.hypot(x,z)*Math.hypot(u,v) + x*u + z*v;
+    return d < 1e-9 ? 0 : Math.max(-2, Math.min(2, (z*u - x*v)/d));
+  }
+  return [cut(i), cut(i+1)];
+}
+
+// Если ось арки проходит между торцами простенков, совместить перемычку
+// с их лицевыми плоскостями. Отдельно стоящие арки не трогаем.
+function v3FitArch(ar, pts) {
+  const dx = ar.b[0]-ar.a[0], dz = ar.b[1]-ar.a[1], len = Math.hypot(dx,dz);
+  if (len <= WALL) return ar;
+  const ux = dx/len, uz = dz/len;
+  const attached = p => pts.some((a,i) => {
+    const b = pts[(i+1)%pts.length], x = b[0]-a[0], z = b[1]-a[1];
+    return Math.abs(x*ux + z*uz) < 0.001 && Math.abs(Math.hypot(x,z)-ar.t) < 0.002 &&
+      Math.hypot((a[0]+b[0])/2-p[0], (a[1]+b[1])/2-p[1]) < 0.002;
+  });
+  if (!attached(ar.a) || !attached(ar.b)) return ar;
+  const offset = (p,k) => [p[0]+ux*k, p[1]+uz*k];
+  return { ...ar, a: offset(ar.a,WALL/2), b: offset(ar.b,-WALL/2), t: ar.t+WALL };
+}
+
 function addRoom(parent, item, source, mats) {
   const pts = item.pts || [];
   if (pts.length < 3 || !item.closed) return;
@@ -329,14 +366,14 @@ function addRoom(parent, item, source, mats) {
     parts.forEach(p => {
       const s = Math.max(cursor, p.a0), e = Math.min(len, p.a1);
       if (e - s < 0.02) return;
-      wallSegment(parent, a, b, cursor, s, 0, H, WALL, mats.wall);
-      wallSegment(parent, a, b, s, e, p.y1, H, WALL, mats.wall);
-      if (p.y0 > 0) wallSegment(parent, a, b, s, e, 0, p.y0, WALL, mats.wall);
+      wallSegment(parent, a, b, cursor, s, 0, H, WALL, mats.wall, v3WallJoins(pts, i));
+      wallSegment(parent, a, b, s, e, p.y1, H, WALL, mats.wall, v3WallJoins(pts, i));
+      if (p.y0 > 0) wallSegment(parent, a, b, s, e, 0, p.y0, WALL, mats.wall, v3WallJoins(pts, i));
       if (p.kind === 'window') wallSegment(parent, a, b, s, e, p.y0, p.y1, 0.03, mats.glass);
       else addDoorLeaf(parent, a, b, s + 0.03, e - 0.03, p.y1 - 0.02, [cx, cz], mats.door);
       cursor = e;
     });
-    wallSegment(parent, a, b, cursor, len, 0, H, WALL, mats.wall);
+    wallSegment(parent, a, b, cursor, len, 0, H, WALL, mats.wall, v3WallJoins(pts, i));
   }
   // потолок: виден снизу, изнутри; сверху (в обзоре) прозрачен и тени не даёт
   const CH = Number.isFinite(minH) ? minH : 2.7;
@@ -347,7 +384,7 @@ function addRoom(parent, item, source, mats) {
   if (up > 0) for (let i = 0; i < pts.length; i++) {
     const a = pts[i], b = pts[(i + 1) % pts.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
     const H = Math.max(1.8, Math.min(6, wallHeightOf(m, i) || 2.7));
-    if (len >= 0.03 && H < FIELD) wallSegment(parent, a, b, 0, len, H - 0.01, FIELD, WALL, mats.wall);
+    if (len >= 0.03 && H < FIELD) wallSegment(parent, a, b, 0, len, H - 0.01, FIELD, WALL, mats.wall, v3WallJoins(pts, i));
   }
   strips.filter(st => st.type === 'niche').forEach(st => shape.holes.push(v3Path(v3Inset(st.poly, 0.004))));
   if (lv) lv.recess.forEach(r => shape.holes.push(v3Path(r.pts)));
@@ -363,7 +400,7 @@ function addRoom(parent, item, source, mats) {
     if (up > 0) lv.low.forEach(poly => solid(poly, CH, up, mats.ceilBox));       // зоны ниже поля (прихожая)
     lv.recess.forEach(r => solid(r.pts, FIELD, r.h, mats.recess));             // углубление (овал) — видно изнутри
     if (up > 0 && lv.cornice) v3Cornice(parent, pts, strips, lv, FIELD, mats);
-    lv.arches.forEach(ar => v3Arch(parent, ar, FIELD, mats.wall));
+    lv.arches.forEach(ar => v3Arch(parent, v3FitArch(ar, pts), FIELD, mats.wall));
   }
   // подпись над комнатой: название и площадь
   const p = flatLabelPoint(pts);
