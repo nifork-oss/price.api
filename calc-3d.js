@@ -18,7 +18,7 @@ async function ensureThree() {
   if (window.THREE && window.THREE.OrbitControls) return;
   if (!threeReady) threeReady = (async () => {
     await loadScript('https://cdnjs.cloudflare.com/ajax/libs/three.js/0.128.0/three.min.js');
-    await loadScript('https://three.js/0.128.0/examples/js/controls/OrbitControls.js');
+    await loadScript('https://cdnjs.cloudflare.com/ajax/libs/three.js/0.128.0/examples/js/controls/OrbitControls.js');
     if (!window.THREE || !window.THREE.OrbitControls) throw new Error('3D-библиотека загружена не полностью');
   })();
   return threeReady;
