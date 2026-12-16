@@ -36,7 +36,8 @@ function ensureThree() {
 
 // Куски проёма на стене длиной len и высотой wallH — как в «Рулетке»:
 // [{ a0, a1, y0, y1, kind: 'door' | 'window' }]; у балконного блока — дверь и окно рядом
-function v3OpeningParts(o, len, wallH) {
+// Номера стен с окнами до плиты в 3D начинаются с 1. Замер не меняется.
+function v3OpeningParts(o, len, wallH, levels) {
   if (!o || !(openingWidth(o) > 0)) return [];
   const [a0, a1] = openingSpan(o, len);
   const v = openingVert(o, wallH);
@@ -53,7 +54,8 @@ function v3OpeningParts(o, len, wallH) {
   if (o.type === 'door') return [{ a0, a1, y0: 0, y1: top(v.y1 > 0 ? v.y1 : DOOR_H), kind: 'door' }];
   const h = v.y1 - v.y0 > 0 ? v.y1 - v.y0 : WIN_H;
   const y0 = v.y1 - v.y0 > 0 ? v.y0 : Math.max(0, Math.min(0.8, wallH - WIN_H));
-  return [{ a0, a1, y0, y1: top(y0 + h), kind: 'window' }];
+  return [{ a0, a1, y0, y1: o.type === 'window' && Array.isArray(levels?.windowToSlab) &&
+    levels.windowToSlab.includes(Number(o.wall) + 1) ? wallH : top(y0 + h), kind: 'window' }];
 }
 
 function mat(color, roughness = 0.9) {
@@ -374,7 +376,7 @@ function v3Frames(parent, pts, m, material) {
     const H=wallHeightOf(m,i);
     if (![x,y,w,h,r,len,H].every(Number.isFinite) || x<0 || y<0 || w<0.22 || h<0.22 ||
         x+w>len+1e-5 || y+h>H+1e-5 || r<0 || r>Math.min(w,h)/2) continue;
-    if ((m.openings||[]).some(o=>Number(o.wall)===i && v3OpeningParts(o,len,H)
+    if ((m.openings||[]).some(o=>Number(o.wall)===i && v3OpeningParts(o,len,H,m.ceil3d)
         .some(p=>x<p.a1 && x+w>p.a0 && y<p.y1 && y+h>p.y0))) continue;
     const dx=(b[0]-a[0])/len, dz=(b[1]-a[1])/len;
     // У двух соседних стен по 60 мм толщины со стороны комнаты.
@@ -467,7 +469,7 @@ function addRoom(parent, item, source, mats) {
     const H = Math.max(1.8, Math.min(6, wallHeightOf(m, i) || 2.7));
     maxH = Math.max(maxH, H); minH = Math.min(minH, H);
     const parts = [];
-    openings.forEach(o => { if (o && Number(o.wall) === i) parts.push(...v3OpeningParts(o, len, H)); });
+    openings.forEach(o => { if (o && Number(o.wall) === i) parts.push(...v3OpeningParts(o, len, H, m.ceil3d)); });
     parts.sort((x, y) => x.a0 - y.a0);
     let cursor = 0;
     parts.forEach(p => {
