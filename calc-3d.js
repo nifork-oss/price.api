@@ -10,7 +10,7 @@ const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js
 const ORBIT_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js';
 let renderer, scene, camera, controls, frame, host, resizeObserver, dirty = false;
 let threeReady = null;
-let lights = null;
+let lights = null, wallMaterial = null;
 let inside = false, floors = [], labels = [], yaw = 0, pitch = 0, walk = null, look = null;
 const EYE = 1.6;
 const WALL = 0.12;
@@ -417,7 +417,7 @@ function addRoom(parent, item, source, mats) {
 }
 function disposeScene() {
   if (!scene) return;
-  floors = []; labels = [];
+  floors = []; labels = []; wallMaterial = null;
   scene.traverse(o => {
     if (o.geometry) o.geometry.dispose();
     if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(mm => { if (mm.map) mm.map.dispose(); mm.dispose(); });
@@ -449,6 +449,7 @@ function buildScene() {
     light: new THREE.MeshBasicMaterial({ color: 0xffc04d }),
     glass: new THREE.MeshStandardMaterial({ color: 0x6fb2e0, transparent: true, opacity: 0.5, roughness: 0.2 }),
   };
+  wallMaterial = mats.wall;
   const group = new THREE.Group(); scene.add(group);
   const obj = typeof flatObj === 'function' ? flatObj() : null;
   const rooms = obj ? objectRooms(obj) : [];
@@ -473,6 +474,13 @@ function buildScene() {
 }
 // ——— «Внутри»: камера на высоте глаз ———
 function setInside(on) {
+  // При взгляде вдоль стены торцы иногда проступают сквозь лицевую
+  // грань на стыках. Смещаем глубину пропорционально наклону только
+  // внутри помещения, не меняя геометрию, тени и вид сверху.
+  if (wallMaterial) {
+    wallMaterial.polygonOffset = on;
+    wallMaterial.polygonOffsetFactor = 0.85;
+  }
   inside = on; walk = null; look = null;
   if (controls) controls.enabled = !on;
   labels.forEach(l => { l.visible = !on; });
