@@ -1,5 +1,6 @@
 // Кабинет мастера — 3D-модель помещений по плану квартиры: пол, стены, двери, окна, балконные блоки.
 // Контуры — из плана квартиры (flatItems), проёмы и высоты — как в «Рулетке» (openingSpan, openingVert, wallHeightOf).
+// Закарнизные ниши и короба — с вкладки «Потолок» (ceilElStrips): ниша уходит вверх, короб свисает вниз.
 // «Внутри» — вид с высоты глаз: осмотреться пальцем, перейти — касанием пола; потолок виден только снизу.
 // Оси: x плана → x сцены, y плана (вниз) → z сцены, высота — y сцены; вид сверху совпадает с 2D-планом.
 (function () {
@@ -82,6 +83,83 @@ function addDoorLeaf(parent, a, b, t0, t1, h, inner, material) {
   const hx = a[0] + ux * t0 + nx * (WALL / 2), hz = a[1] + uz * t0 + nz * (WALL / 2);
   addBox(parent, w, h, 0.04, hx + ddx * w / 2, h / 2, hz + ddz * w / 2, -Math.atan2(ddz, ddx), material);
 }
+// Полосы ниш и коробов комнаты в координатах плана квартиры:
+// [{ type: 'niche' | 'box', h, light, poly: [s0, s1, b, a], cutA, cutB }]
+function v3CeilStrips(room) {
+  const m = room && room.measure, plan = room && room.plan;
+  const els = m && Array.isArray(m.ceilEls) ? m.ceilEls : [];
+  if (!els.length || !plan || typeof ceilElStrips !== 'function' || typeof rulerGeometry !== 'function') return [];
+  let g;
+  try { g = rulerGeometry(m); } catch (e) { return []; }
+  if (!g || !g.segs || !g.segs.length) return [];
+  const out = [];
+  els.forEach(el => {
+    const h = mNum(el.h);
+    if (!(h > 0)) return;
+    let list = [];
+    try { list = ceilElStrips(m, el, g); } catch (e) { list = []; }
+    list.forEach(p => {
+      if (!p.poly || p.poly.some(q => !q)) return;
+      out.push({ type: el.type === 'box' ? 'box' : 'niche', h: Math.min(1.2, h), light: !!el.light,
+        poly: p.poly.map(([x, y]) => [x + plan.x, y + plan.y]), cutA: p.cutA, cutB: p.cutB });
+    });
+  });
+  return out;
+}
+function v3Shape(pts) {
+  const sh = new THREE.Shape();
+  sh.moveTo(pts[0][0], -pts[0][1]);
+  for (let i = 1; i < pts.length; i++) sh.lineTo(pts[i][0], -pts[i][1]);
+  sh.closePath();
+  return sh;
+}
+function v3Path(pts) {
+  const p = new THREE.Path();
+  p.moveTo(pts[0][0], -pts[0][1]);
+  for (let i = 1; i < pts.length; i++) p.lineTo(pts[i][0], -pts[i][1]);
+  p.closePath();
+  return p;
+}
+// чуть сжать многоугольник к центру — отверстие в потолке не касается контура комнаты
+function v3Inset(pts, d) {
+  const cx = pts.reduce((a, q) => a + q[0], 0) / pts.length, cy = pts.reduce((a, q) => a + q[1], 0) / pts.length;
+  return pts.map(([x, y]) => { const l = Math.hypot(cx - x, cy - y) || 1; return [x + (cx - x) / l * d, y + (cy - y) / l * d]; });
+}
+// вертикальная полоска от p до q на высоте y0…y1 (кромка ниши, борт короба, торцы)
+function v3Strip(parent, p, q, y0, y1, material) {
+  const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+  if (len < 0.01) return;
+  wallSegment(parent, p, q, 0, len, y0, y1, 0.02, material);
+}
+function addCeilEl(parent, st, CH, mats) {
+  const [s0, s1, b, a] = st.poly;
+  const flat = (pts, y, material) => {
+    const mesh = new THREE.Mesh(new THREE.ShapeGeometry(v3Shape(pts)), material);
+    mesh.rotation.x = -Math.PI / 2; mesh.position.y = y; parent.add(mesh); return mesh;
+  };
+  if (st.type === 'niche') {
+    const top = CH + st.h;
+    flat(st.poly, top, mats.nicheTop);                               // потолок ниши
+    wallSegment(parent, s0, s1, 0, Math.hypot(s1[0] - s0[0], s1[1] - s0[1]), CH - 0.01, top, WALL, mats.wall); // стена в нише
+    v3Strip(parent, a, b, CH, top, mats.ceilEdge);                   // стенка ниши
+    if (st.cutA) v3Strip(parent, s0, a, CH, top, mats.ceilEdge);
+    if (st.cutB) v3Strip(parent, s1, b, CH, top, mats.ceilEdge);
+    if (st.light) v3Light(parent, st, top - 0.015, mats);
+  } else {
+    const bottom = CH - st.h;
+    const geo = new THREE.ExtrudeGeometry(v3Shape(st.poly), { depth: st.h, bevelEnabled: false });
+    const box = new THREE.Mesh(geo, mats.ceilBox);
+    box.rotation.x = -Math.PI / 2; box.position.y = bottom; box.receiveShadow = true;
+    parent.add(box);
+    if (st.light) v3Light(parent, st, bottom - 0.012, mats);
+  }
+}
+// подсветка — светящаяся линия вдоль внутренней кромки
+function v3Light(parent, st, y, mats) {
+  const [s0, s1, b, a] = st.poly, t = 0.35;
+  const p = [a[0] + (s0[0] - a[0]) * t, a[1] + (s0[1] - a[1]) * t], q = [b[0] + (s1[0] - b[0]) * t, b[1] + (s1[1] - b[1]) * t];
+  wallSegment(parent, p, q, 0, Math.hypot(q[0] - p[0], q[1] - p[1]), y - 0.01, y, 0.025, mats.light);
+}
 function addRoom(parent, item, source, mats) {
   const pts = item.pts || [];
   if (pts.length < 3 || !item.closed) return;
@@ -121,9 +199,13 @@ function addRoom(parent, item, source, mats) {
     wallSegment(parent, a, b, cursor, len, 0, H, WALL, mats.wall);
   }
   // потолок: виден снизу, изнутри; сверху (в обзоре) прозрачен и тени не даёт
+  const CH = Number.isFinite(minH) ? minH : 2.7;
+  const strips = v3CeilStrips(source);
+  strips.filter(st => st.type === 'niche').forEach(st => shape.holes.push(v3Path(v3Inset(st.poly, 0.004))));
   const ceil = new THREE.Mesh(new THREE.ShapeGeometry(shape), mats.ceil);
-  ceil.rotation.x = -Math.PI / 2; ceil.position.y = Number.isFinite(minH) ? minH : 2.7;
+  ceil.rotation.x = -Math.PI / 2; ceil.position.y = CH;
   parent.add(ceil);
+  strips.forEach(st => addCeilEl(parent, st, CH, mats));
   // подпись над комнатой: название и площадь
   const p = flatLabelPoint(pts);
   const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 128;
@@ -153,12 +235,20 @@ function buildScene() {
   const hemi = new THREE.HemisphereLight(0xffffff, 0x8a929c, 0.75), amb = new THREE.AmbientLight(0xffffff, 0);
   scene.add(hemi, amb);
   const sun = new THREE.DirectionalLight(0xffffff, 0.55);
-  lights = { hemi, amb, sun };
-  sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+  // внутри — мягкий свет «от глаз»: грани ниш и коробов различимы
+  const lamp = new THREE.PointLight(0xfff4e0, 0, 0, 1);
+  camera.add(lamp); lamp.position.set(0, 0.4, 0); scene.add(camera);
+  lights = { hemi, amb, sun, lamp };
+  sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.03;
   scene.add(sun, sun.target);
   const mats = {
     floor: mat(0xd9cbb0), wall: mat(0xf2efe8), door: mat(0x9a6b45),
-    ceil: new THREE.MeshStandardMaterial({ color: 0xfbfbfa, roughness: 1, side: THREE.BackSide }),
+    // потолок освещён снизу слабо — подсвечиваем его сам, чтобы не был серым
+    ceil: new THREE.MeshStandardMaterial({ color: 0xfbfbfa, emissive: 0x2a2a28, roughness: 1, side: THREE.BackSide }),
+    nicheTop: new THREE.MeshStandardMaterial({ color: 0xcfcac1, roughness: 1, side: THREE.BackSide }),
+    ceilEdge: new THREE.MeshStandardMaterial({ color: 0xd9d4ca, roughness: 1 }),
+    ceilBox: new THREE.MeshStandardMaterial({ color: 0xdcd6cb, roughness: 1, side: THREE.DoubleSide }),
+    light: new THREE.MeshBasicMaterial({ color: 0xffc04d }),
     glass: new THREE.MeshStandardMaterial({ color: 0x6fb2e0, transparent: true, opacity: 0.5, roughness: 0.2 }),
   };
   const group = new THREE.Group(); scene.add(group);
@@ -189,7 +279,11 @@ function setInside(on) {
   if (controls) controls.enabled = !on;
   labels.forEach(l => { l.visible = !on; });
   // внутри — ровный «комнатный» свет: солнце сквозь потолок не слепит пол, потолок не тёмный
-  if (lights) { lights.sun.intensity = on ? 0.12 : 0.55; lights.hemi.intensity = on ? 0.55 : 0.75; lights.amb.intensity = on ? 0.5 : 0; }
+  if (lights) {
+    lights.sun.intensity = on ? 0.12 : 0.55; lights.sun.castShadow = !on;
+    lights.hemi.intensity = on ? 0.5 : 0.75; lights.hemi.groundColor.set(on ? 0xd9d3c8 : 0x8a929c);
+    lights.amb.intensity = on ? 0.22 : 0; lights.lamp.intensity = on ? 0.3 : 0;
+  }
   if (camera) { camera.fov = on ? 70 : 45; camera.updateProjectionMatrix(); }
   if (host) {
     host.querySelector('.v3-hint').textContent = on
@@ -256,7 +350,8 @@ function bindInside(el) {
   el.addEventListener('pointermove', e => {
     if (!inside || !look || ptrs.size !== 1) return;
     const k = 2.4 / Math.max(300, el.clientHeight);
-    yaw += (e.clientX - look.x) * k; pitch += (e.clientY - look.y) * k;
+    // куда ведёт палец, туда и поворачивается взгляд
+    yaw -= (e.clientX - look.x) * k; pitch -= (e.clientY - look.y) * k;
     pitch = Math.max(-1.35, Math.min(1.35, pitch));
     look.x = e.clientX; look.y = e.clientY; placeEye();
   });
@@ -365,6 +460,8 @@ function install() {
   });
 }
 window.v3OpeningParts = v3OpeningParts;   // для проверок
+window.v3CeilStrips = v3CeilStrips;
+window.v3Debug = () => ({ camera, set: (x, z, y, p) => { camera.position.set(x, EYE, z); yaw = y; pitch = p; placeEye(); } });
 window.open3D = open3D;
 window.close3D = close3D;
 if (!document.head) return;   // проверки в Node — без страницы

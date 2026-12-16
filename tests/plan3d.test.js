@@ -37,3 +37,21 @@ test('проём без ширины — ничего', () => {
   const run = setup();
   assert.deepStrictEqual(run('v3OpeningParts({ type: "door", w: "" }, 4, 2.7)'), []);
 });
+
+test('потолок: ниши и короба с вкладки «Потолок» — полосами вдоль стен, со сдвигом комнаты на плане', () => {
+  const run = setup();
+  const room = '{ plan: { x: 10, y: 5 }, measure: { walls: ["4", "3", "4", "3"], ceilEls: [' +
+    '{ type: "niche", walls: [0], w: "0,25", h: "0,12", light: true },' +
+    '{ type: "box", walls: [2], w: "0,3", h: "0,2", off: "0,5", span: "1,5" },' +
+    '{ type: "box", walls: [1], w: "0,3", h: "" }] } }';
+  const st = run('v3CeilStrips(' + room + ')');
+  assert.strictEqual(st.length, 2);   // короб без высоты не рисуется
+  const [n, b] = st;
+  assert.strictEqual(n.type, 'niche'); assert.strictEqual(n.light, true); assert.strictEqual(r(n.h), 0.12);
+  // наружный край ниши — стена 0 от (10,5) до (14,5); внутренний — на 0,25 внутрь комнаты
+  assert.deepStrictEqual(n.poly.slice(0, 2).map(p => p.map(r)), [[10, 5], [14, 5]]);
+  assert.ok(n.poly.slice(2).every(p => r(Math.abs(p[1] - 5)) === 0.25));
+  assert.strictEqual(b.type, 'box'); assert.strictEqual(b.cutA, true); assert.strictEqual(b.cutB, true);
+  assert.strictEqual(r(Math.hypot(b.poly[1][0] - b.poly[0][0], b.poly[1][1] - b.poly[0][1])), 1.5);
+  assert.deepStrictEqual(run('v3CeilStrips({ plan: { x: 0, y: 0 }, measure: { walls: ["4", "3", "4", "3"] } })'), []);
+});
