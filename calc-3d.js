@@ -17,8 +17,8 @@ function loadScript(src) {
 async function ensureThree() {
   if (window.THREE && window.THREE.OrbitControls) return;
   if (!threeReady) threeReady = (async () => {
-    await loadScript('https://cdnjs.cloudflare.com/ajax/libs/three.js/0.152.2/three.min.js');
-    await loadScript('https://threejs.org/examples/js/controls/OrbitControls.js');
+    await loadScript('https://cdnjs.cloudflare.com/ajax/libs/three.js/0.128.0/three.min.js');
+    await loadScript('https://three.js/0.128.0/examples/js/controls/OrbitControls.js');
     if (!window.THREE || !window.THREE.OrbitControls) throw new Error('3D-библиотека загружена не полностью');
   })();
   return threeReady;
@@ -118,7 +118,7 @@ function buildScene() {
   const group = new THREE.Group(); scene.add(group);
   const items = typeof flatItems === 'function' ? flatItems() : [];
   const obj = typeof flatObj === 'function' ? flatObj() : null;
-  const rooms = obj && Array.isArray(obj.rooms) ? obj.rooms : [];
+  const rooms = obj && typeof objectRooms === 'function' ? objectRooms(obj) : [];
   items.forEach(item => addRoom(group, item, rooms.find(r => r.id === item.id)));
   const bounds = new THREE.Box3().setFromObject(group);
   if (!bounds.isEmpty()) {
@@ -155,8 +155,7 @@ async function open3D() {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(stage.clientWidth, stage.clientHeight);
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    stage.appendChild(renderer.domElement);
+      stage.appendChild(renderer.domElement);
     camera = new THREE.PerspectiveCamera(45, stage.clientWidth / stage.clientHeight, 0.05, 500);
     controls = new THREE.OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true; controls.dampingFactor = 0.07; controls.maxPolarAngle = Math.PI * 0.49;
