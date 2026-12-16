@@ -5,7 +5,7 @@
 //
 // При каждом заметном обновлении сайта меняйте номер версии ниже —
 // старый кэш удалится, и у всех подтянутся новые файлы.
-const CACHE_NAME = 'prise-shell-v147';
+const CACHE_NAME = 'prise-shell-v148';
 const SHELL_FILES = [
   './calc.html',
   './calc.css',
@@ -22,6 +22,7 @@ const SHELL_FILES = [
   './calc-geo.js',
   './calc-plan.js',
   './calc-flat.js',
+  './calc-3d.js',
   './calc-plangeo.js',
   './calc-import.js',
   './calc-planfile.js',
