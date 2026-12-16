@@ -387,6 +387,7 @@ openSheet(roomName(room), [
 { icon: '📏', label: 'Изменить замер', onClick: () => openMeasure({ kind: 'room', objectId, roomId }) },
 { icon: '🏠', label: room.measure && room.measure.floor ? `Этаж: ${roomFloorLabel(room.measure.floor)} — изменить` : 'Указать этаж', onClick: () => setRoomFloor(objectId, roomId) },
 { icon: '📋', label: 'Копировать как новое помещение', onClick: () => duplicateRoom(objectId, roomId) },
+...(room.measurePrev ? [{ icon: '↩️', label: 'Вернуть замер как был до ИИ-агента', onClick: () => undoAgentMeasure(objectId, roomId) }] : []),
 ...(room.moldingPrev ? [{ icon: '↩️', label: 'Вернуть молдинги как были до ИИ-агента', onClick: () => undoAgentMolding(objectId, roomId) }] : []),
 null,
 { icon: '🗑️', label: 'Удалить помещение', danger: true, onClick: () => deleteRoom(objectId, roomId) },
@@ -402,6 +403,23 @@ if (room.moldingPrev.molding) room.measure.molding = room.moldingPrev.molding; e
 // отметка возвращённого — сервер по ней понимает, что это не устаревшая копия (keepAgentMolding в worker.js)
 if (room.moldingFrom && room.moldingFrom.at) room.moldingUndo = room.moldingFrom.at;
 delete room.moldingPrev; delete room.moldingFrom;
+await saveCloudData();
+if (typeof currentObjectId !== 'undefined' && currentObjectId === objectId) renderObjectDetail();
+}
+
+// Замер, поправленный ИИ-агентом через API (PATCH …/rooms/<id>/measure): прежний лежит в room.measurePrev.
+// Молдинги остаются текущими — у них свой возврат.
+async function undoAgentMeasure(objectId, roomId) {
+const room = findObjectRoom(objectId, roomId);
+if (!room || !room.measure || !room.measurePrev || !room.measurePrev.measure) return;
+if (!confirm('Вернуть замер, какой был до ИИ-агента? Его правки (высоты, стены, проёмы, потолок) пропадут.')) return;
+const mol = room.measure.molding;
+room.measure = { ...room.measurePrev.measure };
+if (mol !== undefined) room.measure.molding = mol; else delete room.measure.molding;
+// отметка возвращённого — сервер по ней понимает, что это не устаревшая копия (keepAgentMeasure в worker.js)
+if (room.measureFrom && room.measureFrom.at) room.measureUndo = room.measureFrom.at;
+delete room.measurePrev; delete room.measureFrom;
+if (typeof stampRoomSurfaces === 'function') stampRoomSurfaces();
 await saveCloudData();
 if (typeof currentObjectId !== 'undefined' && currentObjectId === objectId) renderObjectDetail();
 }
@@ -811,6 +829,7 @@ return `${floorHead}<div class="room-card">
 ${canEdit ? `<button type="button" class="hc-btn hc-btn-more" style="flex:0 0 44px; min-height:38px;" onclick="openRoomActions('${obj.id}', '${room.id}')" aria-label="Действия">⋯</button>` : ''}
 </div>
 <div class="obj-money">${pills || '<span class="obj-pill">замер не заполнен</span>'}</div>
+${room.measureFrom ? `<div style="font-size:12px; color:#7a3fb0; margin-top:4px;">Замер поправил ИИ-агент${room.measureFrom.from ? ' «' + escapeHtml(room.measureFrom.from) + '»' : ''} · ${new Date(room.measureFrom.at).toLocaleDateString('ru-RU')}${canEdit && room.measurePrev ? ' — вернуть прежний: «⋯»' : ''}</div>` : ''}
 ${room.moldingFrom ? `<div style="font-size:12px; color:#7a3fb0; margin-top:4px;">Молдинги выставил ИИ-агент${room.moldingFrom.from ? ' «' + escapeHtml(room.moldingFrom.from) + '»' : ''} · ${new Date(room.moldingFrom.at).toLocaleDateString('ru-RU')}${canEdit ? ' — вернуть прежние: «⋯»' : ''}</div>` : ''}
 <details class="measure-note" style="margin:6px 0 0;"><summary>Как мерили</summary><div>${escapeHtml(measureSummaryLines(room.measure).join('\n'))}</div></details>
 </div>`;

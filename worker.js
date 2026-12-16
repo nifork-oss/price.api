@@ -1770,7 +1770,7 @@ const handler = {
           const cdOps = { objects: readOps(incoming, "objects"), history: readOps(incoming, "history") };
           const fields = ["services", "objects", "history"].filter((f) => Array.isArray(incoming[f]) && !cdOps[f]);
           if (baseRev !== null && hasConflict(record, key, baseRev, fields)) return conflictResponse();
-          if (cdOps.objects) { keepPurchaseLinkEdits(cd.objects, cdOps.objects.upsert); keepAgentMolding(cd.objects, cdOps.objects.upsert); keepWorkTimer(cd.objects, cdOps.objects.upsert); cd.objects = applyOps(cd.objects, cdOps.objects, true); }
+          if (cdOps.objects) { keepPurchaseLinkEdits(cd.objects, cdOps.objects.upsert); keepAgentMolding(cd.objects, cdOps.objects.upsert); keepAgentMeasure(cd.objects, cdOps.objects.upsert); keepWorkTimer(cd.objects, cdOps.objects.upsert); cd.objects = applyOps(cd.objects, cdOps.objects, true); }
           if (cdOps.history) cd.history = applyOps(cd.history, cdOps.history, true);
           const opFields = ["objects", "history"].filter((f) => cdOps[f]);
           for (const f of fields) {
@@ -1879,7 +1879,7 @@ const handler = {
         };
         if (mainOps.history) record.history = applyOps(record.history, mainOps.history, true);
         else if (Array.isArray(incoming.history)) record.history = keepMissing(record.history, incoming.history);
-        if (mainOps.objects) { keepPurchaseLinkEdits(record.objects, mainOps.objects.upsert); keepAgentMolding(record.objects, mainOps.objects.upsert); keepWorkTimer(record.objects, mainOps.objects.upsert); record.objects = applyOps(record.objects, mainOps.objects, true); }
+        if (mainOps.objects) { keepPurchaseLinkEdits(record.objects, mainOps.objects.upsert); keepAgentMolding(record.objects, mainOps.objects.upsert); keepAgentMeasure(record.objects, mainOps.objects.upsert); keepWorkTimer(record.objects, mainOps.objects.upsert); record.objects = applyOps(record.objects, mainOps.objects, true); }
         else if (Array.isArray(incoming.objects)) record.objects = keepMissing(record.objects, incoming.objects);
         if (Array.isArray(incoming.pirogHistory)) {
           // Как и с services: мастер обычно просто пересылает то, что получил
@@ -3086,6 +3086,12 @@ function apiGuide(base, key) {
   frames — ряд рамок, калькулятор раскладывает сам (один промежуток gap_m от углов, между рамками и у проёмов).
   line — горизонтальная линия на высоте y_m. walls: null — все стены. Размеры — в метрах.
   Сначала прочитай помещение (GET …/rooms/<roomId>) и проверь, что рамки не налезают на проёмы и помещаются на стене.
+- GET /api/v1/objects/<id>/rooms/<roomId>?raw=1 — то же и ещё measure — замер помещения как он хранится в калькуляторе
+  (числа строками с запятой: height, walls, wallHeights, angles, openings, ceiling, ceilEls — ниши и короба на потолке, …).
+- PATCH /api/v1/objects/<id>/rooms/<roomId>/measure — поправить замер помещения (сразу, без проверки; прежний замер
+  мастер может вернуть у помещения): {"measure": {"height":"3,05","wallHeights":[…],"ceilEls":[…]}} — присланные поля
+  заменяются целиком, остальные остаются. Формат полей — как в measure из ?raw=1; молдинги — отдельным запросом выше.
+  Объёмы (surfaces) пересчитает страница, когда мастер откроет кабинет.
 - GET /api/v1/timer — таймер работ и заработок: {running:[{object_id, name, clock, minutes}], today, week:{earned, minutes, per_hour},
   objects:[{id, name, running}] (недавние сверху), names — объекты без идущего таймера, text — готовый текст для уведомления}.
   ?tz=<минуты от UTC> — часовой пояс для «сегодня» (по умолчанию 180, Москва).
@@ -3395,6 +3401,58 @@ function apiRoomDetail(r) {
     molding: apiMoldingView(m.molding),
   };
 }
+// Поля замера от агента (PATCH …/rooms/<id>/measure): как хранит калькулятор — строки, числа, списки, объекты.
+// Служебные поля и молдинги (у них свой запрос) не принимаются.
+const API_MEASURE_DENY = new Set(["id", "objectId", "molding", "room"]);
+function apiMeasurePatch(body) {
+  const m = body && body.measure;
+  if (!m || typeof m !== "object" || Array.isArray(m)) return { error: "Нужно {\"measure\": {…}} — поля замера, которые поменять" };
+  const keys = Object.keys(m);
+  if (!keys.length) return { error: "В measure нет полей" };
+  if (keys.length > 60) return { error: "Слишком много полей в measure" };
+  const ok = (v, depth) => {
+    if (v === null || typeof v === "boolean") return true;
+    if (typeof v === "number") return isFinite(v);
+    if (typeof v === "string") return v.length <= 2000;
+    if (depth > 6) return false;
+    if (Array.isArray(v)) return v.length <= 500 && v.every((x) => ok(x, depth + 1));
+    if (typeof v === "object") { const ks = Object.keys(v); return ks.length <= 60 && ks.every((k) => /^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(k) && ok(v[k], depth + 1)); }
+    return false;
+  };
+  const out = {};
+  for (const k of keys) {
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(k)) return { error: "Непонятное поле замера: " + k.slice(0, 40) };
+    if (API_MEASURE_DENY.has(k)) return { error: k === "molding" ? "Молдинги — запросом PATCH …/rooms/<id>/molding" : "Поле " + k + " менять нельзя" };
+    if (!ok(m[k], 0)) return { error: "Поле " + k + ": неподходящее значение" };
+    out[k] = m[k];
+  }
+  if (out.walls !== undefined && !Array.isArray(out.walls)) return { error: "walls — список длин стен" };
+  return { measure: out };
+}
+
+// Замер, поправленный ИИ-агентом (PATCH …/rooms/<id>/measure), — новее копии на открытой странице:
+// так же, как у молдингов (keepAgentMolding): своё страница «видела», если у неё та же отметка measureFrom.at
+// или она вернула прежний замер (measureUndo).
+function keepAgentMeasure(stored, incoming) {
+  const old = new Map((Array.isArray(stored) ? stored : []).filter((o) => o && o.id != null).map((o) => [String(o.id), o]));
+  for (const obj of Array.isArray(incoming) ? incoming : []) {
+    const was = obj && obj.id != null ? old.get(String(obj.id)) : null;
+    if (!was || !Array.isArray(was.rooms) || !Array.isArray(obj.rooms)) continue;
+    for (const room of obj.rooms) {
+      const w = room && was.rooms.find((x) => x && x.id === room.id);
+      const at = w && w.measureFrom && Number(w.measureFrom.at);
+      if (!at || !w.measure) continue;
+      const seen = (room.measureFrom && Number(room.measureFrom.at) >= at) || Number(room.measureUndo) >= at;
+      if (seen) continue;
+      const mol = room.measure && room.measure.molding;
+      room.measure = { ...w.measure, ...(mol !== undefined ? { molding: mol } : {}) };
+      room.measureFrom = w.measureFrom;
+      if (w.measurePrev) room.measurePrev = w.measurePrev;
+      delete room.surfaces;
+    }
+  }
+}
+
 // молдинги от агента → замер; что не прислано — остаётся как было
 function apiMolding(body, room) {
   const m = room.measure || {}, nWalls = (Array.isArray(m.walls) ? m.walls : []).length, H = apiM(m.height) || 10;
@@ -3826,14 +3884,36 @@ async function handleApi(request, env, url) {
   }
 
   // помещение подробно (стены, проёмы, молдинги) и молдинги в его замер
-  const roomPath = path.match(/^\/api\/v1\/objects\/([^/]+)\/rooms\/([^/]+)(\/molding)?$/);
+  const roomPath = path.match(/^\/api\/v1\/objects\/([^/]+)\/rooms\/([^/]+)(\/molding|\/measure)?$/);
   if (roomPath) {
     const obj = findObject(decodeURIComponent(roomPath[1]));
     if (!obj) return apiJson({ error: "Объект не найден" }, 404);
     const room = (Array.isArray(obj.rooms) ? obj.rooms : []).find((r) => r && r.measure && r.id === decodeURIComponent(roomPath[2]));
     if (!room) return apiJson({ error: "Помещение не найдено" }, 404);
-    if (!roomPath[3] && request.method === "GET") { await touchIfOld(); return apiJson(apiRoomDetail(room)); }
-    if (roomPath[3] && request.method === "PATCH") {
+    if (!roomPath[3] && request.method === "GET") {
+      await touchIfOld();
+      const raw = url.searchParams.get("raw");
+      return apiJson(raw === "1" || raw === "true" ? { ...apiRoomDetail(room), measure: room.measure, plan: room.plan || null } : apiRoomDetail(room));
+    }
+    if (roomPath[3] === "/measure" && request.method === "PATCH") {
+      if (await limited()) return apiJson({ error: "Не больше 10 изменений в минуту на один ключ" }, 429);
+      const read = await readApiBody(request, 200000);
+      if (read.error) return apiJson({ error: read.error }, read.status);
+      const parsed = apiMeasurePatch(read.body || {});
+      if (parsed.error) return apiJson({ error: parsed.error }, 400);
+      const space = apiSpace(record, user, entry, false);
+      // прежний замер — чтобы мастер мог вернуть (кнопка у помещения); после нескольких правок подряд — самый первый
+      const now = Date.now();
+      if (!room.measurePrev) room.measurePrev = { at: now, from: entry.name, measure: JSON.parse(JSON.stringify(room.measure)) };
+      room.measure = { ...room.measure, ...parsed.measure };
+      room.measureFrom = { at: now, from: entry.name };
+      delete room.surfaces; // посчитаны по старому замеру — страница пересчитает
+      bumpRev(record, space.key, ["objects"]);
+      touch();
+      await writeBin(env, record);
+      return apiJson({ ok: true, room: { ...apiRoomDetail(room), measure: room.measure }, note: "Замер поправлен. Объёмы (surfaces) пересчитаются, когда мастер откроет кабинет" });
+    }
+    if (roomPath[3] === "/molding" && request.method === "PATCH") {
       if (await limited()) return apiJson({ error: "Не больше 10 изменений в минуту на один ключ" }, 429);
       const read = await readApiBody(request, 50000);
       if (read.error) return apiJson({ error: read.error }, read.status);
@@ -3849,7 +3929,7 @@ async function handleApi(request, env, url) {
       await writeBin(env, record);
       return apiJson({ ok: true, room: apiRoomDetail(room), note: "Молдинги записаны в замер. Длины в surfaces появятся, когда мастер откроет кабинет" });
     }
-    return apiJson({ error: "Такого запроса нет: GET …/rooms/<id> или PATCH …/rooms/<id>/molding" }, 405);
+    return apiJson({ error: "Такого запроса нет: GET …/rooms/<id>, PATCH …/rooms/<id>/molding или PATCH …/rooms/<id>/measure" }, 405);
   }
 
   const onePlan = path.match(/^\/api\/v1\/objects\/([^/]+)\/plans\/([^/]+)$/);
