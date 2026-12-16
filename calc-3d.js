@@ -256,7 +256,8 @@ function bindInside(el) {
   el.addEventListener('pointermove', e => {
     if (!inside || !look || ptrs.size !== 1) return;
     const k = 2.4 / Math.max(300, el.clientHeight);
-    yaw += (e.clientX - look.x) * k; pitch += (e.clientY - look.y) * k;
+    // куда ведёт палец, туда и поворачивается взгляд
+    yaw -= (e.clientX - look.x) * k; pitch -= (e.clientY - look.y) * k;
     pitch = Math.max(-1.35, Math.min(1.35, pitch));
     look.x = e.clientX; look.y = e.clientY; placeEye();
   });
