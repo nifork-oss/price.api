@@ -1401,3 +1401,11 @@ body.assistant-open .add-toast { z-index: 99; }
 .work-lap-who { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; }
 .work-lap-who b { font-size: 16px; }
 .work-lap-who span { font-size: 13px; color: #5d6878; }
+/* дальномер (calc-laser.js) */
+.rl-laser { font-size: 17px; }
+.rl-laser.on { background: var(--tape); border-color: var(--tape); }
+.rl-laser.lost { border-color: #c2361f; }
+.rl-laser.lost small { color: #c2361f; }
+@keyframes rlLaserFlash { from { background: var(--tape); } to { background: transparent; } }
+.rl-laser-flash { animation: rlLaserFlash .8s ease-out; border-radius: 4px; }
+@media (max-width: 420px) { .rl-laser { min-width: 44px; padding: 0 4px; font-size: 20px; } .rl-laser small { display: none; } }
