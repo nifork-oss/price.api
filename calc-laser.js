@@ -15,6 +15,13 @@ const LASER_PROFILES = {
     char: '3ab10101-f831-4395-b29d-570977d5bf94',
     filters: [{ namePrefix: 'DISTO' }, { services: ['3ab10100-f831-4395-b29d-570977d5bf94'] }],
   },
+  // протокол — по открытому проекту MultiMote/fnirsi-ir40-webtool
+  fnirsi: {
+    name: 'FNIRSI IR40',
+    service: '0000ee01-0000-1000-8000-00805f9b34fb',
+    char: '0000ee02-0000-1000-8000-00805f9b34fb',
+    filters: [{ namePrefix: 'FNIRSI' }, { namePrefix: 'fnirsi' }, { namePrefix: 'Fnirsi' }, { namePrefix: 'IR40' }, { services: ['0000ee01-0000-1000-8000-00805f9b34fb'] }],
+  },
 };
 // Службы, через которые недорогие дальномеры обычно шлют замер (UART-мосты и т. п.)
 const LASER_GENERIC_SERVICES = [
@@ -69,6 +76,20 @@ function laserParseLeica(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getFloat32(0, true);
   return v > 0 && v < 500 ? v : NaN;
 }
+// FNIRSI IR40: пакет «00 LL», дальше поля «02 <тег> 14 <4 байта, big-endian>».
+// Тег 01 — режим (0 — обычный замер длины), тег 05 — результат в мм. Площадь и объём не берём.
+function laserParseFnirsi(bytes) {
+  if (bytes.length < 9 || bytes[0] !== 0x00) return NaN;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const f = {};
+  for (let i = 2; i + 7 <= bytes.length; i += 7) {
+    if (bytes[i] !== 0x02 || bytes[i + 2] !== 0x14) return NaN;
+    f[bytes[i + 1]] = dv.getUint32(i + 3, false);
+  }
+  if (f[1] !== 0 || f[5] === undefined) return NaN;
+  const v = f[5] / 1000;
+  return v > 0 && v < 500 ? v : NaN;
+}
 // Неизвестный дальномер: сначала как текст, иначе — float32 в метрах
 function laserParseGeneric(bytes) {
   const printable = bytes.length && [...bytes].every(b => b === 0 || b === 9 || b === 10 || b === 13 || (b >= 32 && b < 127));
@@ -114,7 +135,7 @@ async function laserConnect(kind) {
     return;
   }
   const p = LASER_PROFILES[kind];
-  const optional = [...LASER_GENERIC_SERVICES, LASER_PROFILES.bosch.service, LASER_PROFILES.leica.service];
+  const optional = [...LASER_GENERIC_SERVICES, ...Object.values(LASER_PROFILES).map(x => x.service)];
   let device;
   try {
     device = await navigator.bluetooth.requestDevice(p ? { filters: p.filters, optionalServices: optional } : { acceptAllDevices: true, optionalServices: optional });
@@ -134,13 +155,13 @@ async function laserOpen() {
   try {
     const server = await d.device.gatt.connect();
     let n = 0;
-    if (d.kind === 'bosch' || d.kind === 'leica') {
+    if (LASER_PROFILES[d.kind]) {
       const p = LASER_PROFILES[d.kind];
       const svc = await server.getPrimaryService(p.service);
       const ch = await svc.getCharacteristic(p.char);
       ch.addEventListener('characteristicvaluechanged', ev => {
         const b = new Uint8Array(ev.target.value.buffer, ev.target.value.byteOffset, ev.target.value.byteLength);
-        laserReceive(d.kind === 'bosch' ? laserParseBosch(b) : laserParseLeica(b));
+        laserReceive(d.kind === 'bosch' ? laserParseBosch(b) : d.kind === 'fnirsi' ? laserParseFnirsi(b) : laserParseLeica(b));
       });
       await ch.startNotifications();
       // Bosch: включить автоотправку замеров
@@ -213,6 +234,7 @@ function laserMenu() {
   }
   if (laserLast && typeof rulerTarget !== 'undefined' && rulerTarget) items.push({ label: `Вписать последний замер: ${laserFmt(laserLast)} м`, icon: '➕', onClick: laserInsertLast });
   items.push({ label: 'Bosch GLM (50C, 100C, 120C, 165C…)', icon: '📏', onClick: () => laserConnect('bosch') });
+  items.push({ label: 'FNIRSI IR40', icon: '📏', onClick: () => laserConnect('fnirsi') });
   items.push({ label: 'Leica DISTO (D1, D2, D5, D110, X3, X4…)', icon: '📏', onClick: () => laserConnect('leica') });
   items.push({ label: 'Другой дальномер по Bluetooth (пробно)', icon: '📏', onClick: () => laserConnect('other') });
   items.push({ label: 'Дальномер в режиме клавиатуры', icon: '', onClick: laserKbHelp });
