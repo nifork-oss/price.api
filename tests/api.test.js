@@ -796,6 +796,54 @@ test('молдинги от API не затирает открытая стра�
   assert.deepStrictEqual(r.molding.wall, []);
 });
 
+test('замер через API: ?raw=1, правка полей замера, прежний — для возврата; старая копия страницы не затирает', async () => {
+  const { call, token } = await setup();
+  const { data: { key } } = await call('POST', '/api-keys', { token, body: { name: 'Агент' } });
+  const page = await call('GET', '/appdata', { token });
+  const room = { id: 'r1', measure: { room: 'Зал', height: '3,35', walls: ['4', '3', '4', '3'], ceilEls: [], molding: { cornice: { on: true, walls: null, plank: '' } } }, surfaces: { walls: { v: 46.9, u: 'м²', l: 'Стены' } } };
+  await call('PUT', '/appdata', { token, body: { baseRev: page.data.rev, objects: [{ id: 'o1', name: 'Тогоева', rooms: [room] }] } });
+  const stale = await call('GET', '/appdata', { token });
+
+  const raw = await call('GET', '/api/v1/objects/o1/rooms/r1?raw=1', { key });
+  assert.strictEqual(raw.status, 200);
+  assert.strictEqual(raw.data.measure.height, '3,35');
+  assert.strictEqual((await call('GET', '/api/v1/objects/o1/rooms/r1', { key })).data.measure, undefined, 'без raw — как раньше');
+
+  assert.strictEqual((await call('PATCH', '/api/v1/objects/o1/rooms/r1/measure', { key, body: { height: '3,05' } })).status, 400);
+  assert.match((await call('PATCH', '/api/v1/objects/o1/rooms/r1/measure', { key, body: { measure: { molding: {} } } })).data.error, /molding/);
+  assert.strictEqual((await call('PATCH', '/api/v1/objects/o1/rooms/r1/measure', { key, body: { measure: { walls: '4' } } })).status, 400);
+  assert.strictEqual((await call('PATCH', '/api/v1/objects/o1/rooms/r1/measure', { key, body: { measure: { 'bad key': 1 } } })).status, 400);
+
+  const els = [{ type: 'box', walls: [0, 1, 2, 3], w: '0,6', h: '0,2' }];
+  const ok = await call('PATCH', '/api/v1/objects/o1/rooms/r1/measure', { key, body: { measure: { height: '3,05', ceilEls: els } } });
+  assert.strictEqual(ok.status, 200);
+  assert.strictEqual(ok.data.room.height_m, 3.05);
+  let saved = (await call('GET', '/appdata', { token })).data.data.objects[0].rooms[0];
+  assert.deepStrictEqual(saved.measure.ceilEls, els);
+  assert.deepStrictEqual(saved.measure.walls, ['4', '3', '4', '3'], 'чего не прислали — осталось');
+  assert.strictEqual(saved.measure.molding.cornice.on, true);
+  assert.strictEqual(saved.measurePrev.measure.height, '3,35', 'прежний — для возврата');
+  assert.strictEqual(saved.measureFrom.from, 'Агент');
+  assert.strictEqual(saved.surfaces, undefined, 'объёмы пересчитает страница');
+  // вторая правка — прежним остаётся самый первый замер
+  await call('PATCH', '/api/v1/objects/o1/rooms/r1/measure', { key, body: { measure: { height: '3,1' } } });
+  saved = (await call('GET', '/appdata', { token })).data.data.objects[0].rooms[0];
+  assert.strictEqual(saved.measurePrev.measure.height, '3,35');
+
+  // открытая страница со старой копией сохраняет объект целиком — замер агента остаётся
+  const old = stale.data.data.objects[0];
+  const fresh = await call('GET', '/appdata', { token });
+  await call('PUT', '/appdata', { token, body: { baseRev: fresh.data.rev, ops: { objects: { upsert: [old], delete: [] } } } });
+  saved = (await call('GET', '/appdata', { token })).data.data.objects[0].rooms[0];
+  assert.strictEqual(saved.measure.height, '3,1', 'замер агента остался');
+  // «вернуть как был» — затирает
+  const u = (await call('GET', '/appdata', { token })).data, uo = u.data.objects[0], ur = uo.rooms[0];
+  ur.measure = { ...ur.measurePrev.measure }; ur.measureUndo = ur.measureFrom.at; delete ur.measureFrom; delete ur.measurePrev;
+  await call('PUT', '/appdata', { token, body: { baseRev: u.rev, ops: { objects: { upsert: [uo], delete: [] } } } });
+  saved = (await call('GET', '/appdata', { token })).data.data.objects[0].rooms[0];
+  assert.strictEqual(saved.measure.height, '3,35');
+});
+
 test('закупка по ссылке: изменить позицию, добавить, убрать; мастер видит изменения, старая копия кабинета их не затирает', async () => {
   const { call, token } = await setup();
   const page = await call('GET', '/appdata', { token });
