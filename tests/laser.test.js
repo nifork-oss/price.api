@@ -48,3 +48,16 @@ test('замер — в открытое поле «Рулетки» и к сл�
   assert.match(c.__toasts.pop(), /1,5 м/);
   assert.strictEqual(run('laserLast'), 1.5);
 });
+
+test('FNIRSI IR40: длина из поля 05 (мм), площадь и служебные пакеты — нет', () => {
+  const { c, run } = setup();
+  const hex = h => new Uint8Array(h.split(' ').map(x => parseInt(x, 16)));
+  c.__b = hex('00 15 02 01 14 00 00 00 00 02 05 14 00 00 15 E6 02 06 14 00 00 00 00');
+  assert.strictEqual(run('laserParseFnirsi(__b)'), 5.606);
+  c.__b = hex('00 15 02 01 14 00 00 00 00 02 05 14 00 00 00 79 02 06 14 00 00 00 00');
+  assert.strictEqual(run('laserParseFnirsi(__b)'), 0.121);
+  c.__b = hex('00 23 02 01 14 00 00 00 03 02 02 14 00 00 00 D9 02 03 14 00 00 00 FB 02 05 14 00 00 00 36 02 06 14 00 00 00 00');
+  assert.strictEqual(run('laserParseFnirsi(__b)'), null);
+  c.__b = hex('00 0E 02 06 14 00 00 00 00 02 0A 14 00 00 00 01');
+  assert.strictEqual(run('laserParseFnirsi(__b)'), null);
+});
