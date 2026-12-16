@@ -113,7 +113,7 @@ function v3Levels(room) {
     if (!a || !b || Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.3) return null;
     return { a, b, t: v3Num(e.t) || 0.2, top: v3Num(e.top) || 2.2, r: v3Num(e.r) };
   }).filter(Boolean);
-  return { up: Math.min(1, v3Num(c.up)), cornice: c.cornice !== false, low: (Array.isArray(c.low) ? c.low : []).map(poly).filter(Boolean), recess, arches };
+  return { profile: c.corniceMm, up: Math.min(1, v3Num(c.up)), cornice: c.cornice !== false, low: (Array.isArray(c.low) ? c.low : []).map(poly).filter(Boolean), recess, arches };
 }
 // Перемычка над аркой: стена от скруглённого верха проёма до потолка
 function v3Arch(parent, ar, ceilY, material) {
@@ -138,9 +138,10 @@ function v3Arch(parent, ar, ceilY, material) {
 // Карниз по краю поля: кандидаты — стены, кромки коробов, края зон ниже; остаются куски, за которыми поле
 function v3Cornice(parent, roomPts, strips, lv, FIELD, mats) {
   const boxes = strips.filter(st => st.type === 'box').map(st => st.poly), niches = strips.filter(st => st.type === 'niche').map(st => st.poly);
-  // над аркой — перемычка до поля, карниза там нет
-  const archFeet = (lv.arches || []).map(ar => {
-    const L = Math.hypot(ar.b[0] - ar.a[0], ar.b[1] - ar.a[1]), nx = -(ar.b[1] - ar.a[1]) / L * (ar.t / 2 + 0.12), nz = (ar.b[0] - ar.a[0]) / L * (ar.t / 2 + 0.12);
+  // Лицевые грани перемычек продолжают стену над проёмом.
+  const archFeet = (lv.arches || []).map(raw => {
+    const ar = v3FitArch(raw, roomPts);
+    const L = Math.hypot(ar.b[0] - ar.a[0], ar.b[1] - ar.a[1]), nx = -(ar.b[1] - ar.a[1]) / L * (ar.t / 2), nz = (ar.b[0] - ar.a[0]) / L * (ar.t / 2);
     return [[ar.a[0] + nx, ar.a[1] + nz], [ar.b[0] + nx, ar.b[1] + nz], [ar.b[0] - nx, ar.b[1] - nz], [ar.a[0] - nx, ar.a[1] - nz]];
   });
   // Строим границу видимого поля по пересечениям, без дискретизации по 5 см.
@@ -168,7 +169,7 @@ function v3Cornice(parent, roomPts, strips, lv, FIELD, mats) {
   for (const poly of [walls,...blocked]) {
     poly.forEach((a,i) => {
       const b = poly[(i+1)%poly.length], v = sub(b,a);
-      if (dot(v,v)>1e-10) edges.push({a,b,v, trim:poly===walls || boxes.includes(poly) || lv.low.includes(poly)});
+      if (dot(v,v)>1e-10) edges.push({a,b,v, trim:poly===walls || boxes.includes(poly) || lv.low.includes(poly) || archFeet.includes(poly)});
     });
   }
   const key = p => p.map(v=>Math.round(v*1e5)).join(',');
@@ -204,6 +205,8 @@ function v3Cornice(parent, roomPts, strips, lv, FIELD, mats) {
     }
   }
   // Оба участка получают общий запил, включая переходы стена–короб и углы низких зон.
+  const h = Math.min(0.5,v3Num(lv.profile?.height)/1000 || 0.17);
+  const w = Math.min(0.5,v3Num(lv.profile?.width)/1000 || 0.15);
   const pos = [];
   for (const {ends,ids,inward} of segments.values()) {
     const dirs = ids.map(id=>{
@@ -211,8 +214,8 @@ function v3Cornice(parent, roomPts, strips, lv, FIELD, mats) {
       return ns.length===2 ? bisector(ns[0],ns[1]) : inward;
     });
     const section = (i,t) => {
-      const p=add(ends[i],dirs[i],0.15*(1-Math.cos(t)));
-      return [p[0],FIELD-0.17*(1-Math.sin(t)),p[1]];
+      const p=add(ends[i],dirs[i],w*(1-Math.cos(t)));
+      return [p[0],FIELD-h*(1-Math.sin(t)),p[1]];
     };
     for (let k=0;k<12;k++) {
       const t=k*Math.PI/24, u=(k+1)*Math.PI/24;
@@ -354,6 +357,57 @@ function v3FitArch(ar, pts) {
   return { ...ar, a: offset(ar.a,WALL/2), b: offset(ar.b,-WALL/2), t: ar.t+WALL };
 }
 
+// Декор только для 3D. Номера стен с единицы, размеры в мм от начала стены и от пола.
+// Объединяем профили в одну сетку на комнату, чтобы не увеличивать число вызовов отрисовки.
+function v3Frames(parent, pts, m, material) {
+  const frames = m.ceil3d?.framesMm;
+  if (!Array.isArray(frames)) return;
+  const pos = [], sign = flatArea2(pts)>0 ? 1 : -1;
+  let count = 0;
+  for (const f of frames.slice(0,200)) {
+    if (!f || !Number.isInteger(f.wall) || f.wall<1 || f.wall>pts.length) continue;
+    const i=f.wall-1, a=pts[i], b=pts[(i+1)%pts.length];
+    const len=Math.hypot(b[0]-a[0], b[1]-a[1]);
+    const [x,y,w,h,r]=[f.x,f.bottom,f.width,f.height,f.radius??0].map(v=>Number(v)/1000);
+    const H=wallHeightOf(m,i);
+    if (![x,y,w,h,r,len,H].every(Number.isFinite) || x<0 || y<0 || w<0.22 || h<0.22 ||
+        x+w>len+1e-5 || y+h>H+1e-5 || r<0 || r>Math.min(w,h)/2) continue;
+    if ((m.openings||[]).some(o=>Number(o.wall)===i && v3OpeningParts(o,len,H)
+        .some(p=>x<p.a1 && x+w>p.a0 && y<p.y1 && y+h>p.y0))) continue;
+    const dx=(b[0]-a[0])/len, dz=(b[1]-a[1])/len;
+    // У двух соседних стен по 60 мм толщины со стороны комнаты.
+    const inset=Math.min(WALL/2+0.002,(len-w)/2);
+    const left=Math.max(inset,Math.min(x,len-inset-w));
+    const ring = (d,depth) => {
+      const lo=left+d, hi=left+w-d, bot=y+d, top=y+h-d;
+      const path=r ? v3RoundRect(lo,bot,hi,top,Math.max(0.001,r-d))
+                   : [[lo,bot],[hi,bot],[hi,top],[lo,top]];
+      const z=sign*(WALL/2+depth);
+      return path.map(([u,v])=>[a[0]+u*dx-z*dz,v,a[1]+u*dz+z*dx]);
+    };
+    // Условное рельефное сечение рамки с двумя валиками, общая ширина 95 мм.
+    const profile=[[0,0],[0,13],[5,20],[12,24],[20,20],[28,10],[64,10],[73,21],[80,25],[89,20],[95,12],[95,0]];
+    let prev=null;
+    for (const [d,z] of profile) {
+      const next=ring(d/1000,z/1000);
+      if (prev) for (let j=0;j<next.length;j++) {
+        const k=(j+1)%next.length;
+        pos.push(...prev[j],...prev[k],...next[k],...prev[j],...next[k],...next[j]);
+      }
+      prev=next;
+    }
+    count++;
+  }
+  if (!count) return;
+  const geom=new THREE.BufferGeometry();
+  geom.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geom.computeVertexNormals();
+  const mesh=new THREE.Mesh(geom,material);
+  mesh.userData.frameCount=count;
+  mesh.receiveShadow=true;
+  parent.add(mesh);
+}
+
 function addRoom(parent, item, source, mats) {
   const pts = item.pts || [];
   if (pts.length < 3 || !item.closed) return;
@@ -366,6 +420,7 @@ function addRoom(parent, item, source, mats) {
   parent.add(floor); floors.push(floor);
 
   const m = source && source.measure ? source.measure : { height: item.h, wallHeights: item.wh };
+  v3Frames(parent, pts, m, mats.cornice);
   const openings = item.openings || m.openings || [];
   let maxH = 0, minH = Infinity;
   // в какую сторону от стены — комната: туда открываются двери
