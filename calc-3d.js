@@ -87,7 +87,7 @@ function wallSegment(parent, a, b, t0, t1, y0, y1, thickness, material, joins) {
 // (точки — как на чертеже замера, от его первого угла). Без ceil3d потолок плоский, коробы свисают вниз.
 function v3Num(v) { const n = typeof v === 'number' ? v : (typeof mNum === 'function' ? mNum(v) : parseFloat(String(v || '').replace(',', '.'))); return n > 0 ? n : 0; }
 function v3RoundRect(x0, y0, x1, y1, r) {
-  const out = [], seg = 6;
+  const out = [], seg = 18;
   r = Math.max(0, Math.min(r, (x1 - x0) / 2, (y1 - y0) / 2));
   const corner = (cx, cy, a0) => { for (let k = 0; k <= seg; k++) { const a = a0 + k / seg * Math.PI / 2; out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]); } };
   corner(x1 - r, y0 + r, -Math.PI / 2); corner(x1 - r, y1 - r, 0); corner(x0 + r, y1 - r, Math.PI / 2); corner(x0 + r, y0 + r, Math.PI);
@@ -119,7 +119,7 @@ function v3Levels(room) {
 function v3Arch(parent, ar, ceilY, material) {
   const W = Math.hypot(ar.b[0] - ar.a[0], ar.b[1] - ar.a[1]), top = Math.min(ar.top, ceilY - 0.02);
   if (!(top > 0.5) || ceilY - top < 0.02) return;
-  const r = Math.max(0, Math.min(ar.r, W / 2, top - 0.1)), seg = 10;
+  const r = Math.max(0, Math.min(ar.r, W / 2, top - 0.1)), seg = 24;
   const sh = new THREE.Shape();
   sh.moveTo(0, ceilY); sh.lineTo(0, top - r);
   for (let k = 1; k <= seg; k++) { const t = Math.PI - k / seg * Math.PI / 2; sh.lineTo(r + Math.cos(t) * r, top - r + Math.sin(t) * r); }
@@ -143,67 +143,84 @@ function v3Cornice(parent, roomPts, strips, lv, FIELD, mats) {
     const L = Math.hypot(ar.b[0] - ar.a[0], ar.b[1] - ar.a[1]), nx = -(ar.b[1] - ar.a[1]) / L * (ar.t / 2 + 0.12), nz = (ar.b[0] - ar.a[0]) / L * (ar.t / 2 + 0.12);
     return [[ar.a[0] + nx, ar.a[1] + nz], [ar.b[0] + nx, ar.b[1] + nz], [ar.b[0] - nx, ar.b[1] - nz], [ar.a[0] - nx, ar.a[1] - nz]];
   });
-  const inField = (x, z) => inPoly(x, z, roomPts) && !boxes.some(p => inPoly(x, z, p)) && !lv.low.some(p => inPoly(x, z, p)) && !niches.some(p => inPoly(x, z, p)) && !archFeet.some(p => inPoly(x, z, p));
-  const cand = [];
-  const ccw = flatArea2(roomPts) > 0;
-  for (let i = 0; i < roomPts.length; i++) {
-    const a = roomPts[i], b = roomPts[(i + 1) % roomPts.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    if (l < 0.05) continue;
-    const ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l;
-    cand.push({ a, b, n: ccw ? [-uz, ux] : [uz, -ux], shift: WALL / 2 });
-  }
-  const edges = (p, outward) => {
-    const c = flatArea2(p) > 0;
-    for (let i = 0; i < p.length; i++) {
-      const a = p[i], b = p[(i + 1) % p.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (l < 0.02) continue;
-      const ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l, inn = c ? [-uz, ux] : [uz, -ux];
-      cand.push({ a, b, n: outward ? [-inn[0], -inn[1]] : inn, shift: 0 });
-    }
+  // Строим границу видимого поля по пересечениям, без дискретизации по 5 см.
+  const sub = (a,b) => [a[0]-b[0], a[1]-b[1]];
+  const add = (a,b,t=1) => [a[0]+b[0]*t, a[1]+b[1]*t];
+  const dot = (a,b) => a[0]*b[0]+a[1]*b[1];
+  const cross = (a,b) => a[0]*b[1]-a[1]*b[0];
+  const normal = (a,b) => {
+    const [x,y] = sub(b,a), l = Math.hypot(x,y) || 1;
+    return [-y/l,x/l];
   };
-  boxes.forEach(p => edges(p, true));
-  lv.low.forEach(p => edges(p, true));
-  const prof = [[0, -0.17], [0.03, -0.1], [0.08, -0.04], [0.15, 0]];   // сечение карниза: от стенки к потолку
-  const pos = [];
-  cand.forEach(({ a, b, n, shift }) => {
-    const l = Math.hypot(b[0] - a[0], b[1] - a[1]), steps = Math.max(1, Math.round(l / 0.05));
-    let run = null;
-    const flush = (t1) => {
-      if (run === null || t1 - run < 0.04) { run = null; return; }
-      const p0 = [a[0] + (b[0] - a[0]) * run / l, a[1] + (b[1] - a[1]) * run / l], p1 = [a[0] + (b[0] - a[0]) * t1 / l, a[1] + (b[1] - a[1]) * t1 / l];
-      for (let k = 0; k < prof.length - 1; k++) {
-        const v = (p, q) => [p[0] + n[0] * (shift + q[0]), FIELD + q[1], p[1] + n[1] * (shift + q[0])];
-        const A = v(p0, prof[k]), B = v(p1, prof[k]), C = v(p1, prof[k + 1]), D = v(p0, prof[k + 1]);
-        pos.push(...A, ...B, ...C, ...A, ...C, ...D);
-      }
-      run = null;
-    };
-    for (let k = 0; k < steps; k++) {
-      const t0 = k / steps * l, t1 = (k + 1) / steps * l, tm = (t0 + t1) / 2;
-      const mx = a[0] + (b[0] - a[0]) * tm / l + n[0] * (shift + 0.08), mz = a[1] + (b[1] - a[1]) * tm / l + n[1] * (shift + 0.08);
-      if (inField(mx, mz)) { if (run === null) run = t0; } else flush(t0);
-    }
-    flush(l);
+  // Пересечение двух параллельно смещённых прямых. Ограничиваем вылет на острых углах.
+  const bisector = (a,b) => {
+    const d = Math.max(0.125, 1+dot(a,b));
+    return [(a[0]+b[0])/d,(a[1]+b[1])/d];
+  };
+  const sign = flatArea2(roomPts)>0 ? 1 : -1;
+  const walls = roomPts.map((p,i) => {
+    const a = roomPts[(i+roomPts.length-1)%roomPts.length], b = roomPts[(i+1)%roomPts.length];
+    return add(p,bisector(normal(a,p),normal(p,b)),sign*WALL/2);
   });
-  // выступающий угол стены: карниз с обеих стен сходится на нём под запил
-  for (let i = 0; i < roomPts.length; i++) {
-    const p0 = roomPts[(i - 1 + roomPts.length) % roomPts.length], c = roomPts[i], p1 = roomPts[(i + 1) % roomPts.length];
-    const d0 = [c[0] - p0[0], c[1] - p0[1]], d1 = [p1[0] - c[0], p1[1] - c[1]];
-    const l0 = Math.hypot(...d0), l1 = Math.hypot(...d1);
-    if (l0 < 0.05 || l1 < 0.05) continue;
-    const cr = d0[0] * d1[1] - d0[1] * d1[0];
-    if (ccw ? cr >= -1e-6 : cr <= 1e-6) continue;           // угол не выступает в комнату
-    const nOf = (d, l) => ccw ? [-d[1] / l, d[0] / l] : [d[1] / l, -d[0] / l];
-    const n0 = nOf(d0, l0), n1 = nOf(d1, l1), u0 = [d0[0] / l0, d0[1] / l0], u1 = [d1[0] / l1, d1[1] / l1];
-    const at = (n, q) => [c[0] + n[0] * (WALL / 2 + q), c[1] + n[1] * (WALL / 2 + q)];
-    const mit = q => [c[0] + (n0[0] + n1[0]) * (WALL / 2 + q), c[1] + (n0[1] + n1[1]) * (WALL / 2 + q)];
-    const e0 = at(n0, 0.08), e1 = at(n1, 0.08), m = mit(0.08);
-    if (!inField(e0[0] - u0[0] * 0.03, e0[1] - u0[1] * 0.03) || !inField(e1[0] + u1[0] * 0.03, e1[1] + u1[1] * 0.03) || !inField(m[0], m[1])) continue;
-    for (let k = 0; k < prof.length - 1; k++) {
-      const v = (pt, q) => [pt[0], FIELD + q[1], pt[1]];
-      const qa = prof[k], qb = prof[k + 1];
-      const A0 = v(at(n0, qa[0]), qa), B0 = v(at(n0, qb[0]), qb), MA = v(mit(qa[0]), qa), MB = v(mit(qb[0]), qb), A1 = v(at(n1, qa[0]), qa), B1 = v(at(n1, qb[0]), qb);
-      pos.push(...A0, ...MA, ...MB, ...A0, ...MB, ...B0, ...MA, ...A1, ...B1, ...MA, ...B1, ...MB);
+  const blocked = [...boxes,...lv.low,...niches,...archFeet];
+  const field = p => inPoly(...p,walls) && !blocked.some(poly => inPoly(...p,poly));
+  const edges = [];
+  for (const poly of [walls,...blocked]) {
+    poly.forEach((a,i) => {
+      const b = poly[(i+1)%poly.length], v = sub(b,a);
+      if (dot(v,v)>1e-10) edges.push({a,b,v, trim:poly===walls || boxes.includes(poly) || lv.low.includes(poly)});
+    });
+  }
+  const key = p => p.map(v=>Math.round(v*1e5)).join(',');
+  const segments = new Map(), joints = new Map();
+  for (const {a,b,v,trim} of edges) {
+    if (!trim) continue;
+    const cuts = [0,1], n = normal(a,b);
+    for (const e of edges) {
+      const d = cross(v,e.v), r = sub(e.a,a);
+      if (Math.abs(d)<1e-9) {
+        if (Math.abs(cross(r,v))<1e-9) cuts.push(dot(r,v)/dot(v,v),dot(sub(e.b,a),v)/dot(v,v));
+      } else {
+        const u = cross(r,v)/d;
+        if (u>=-1e-8 && u<=1+1e-8) cuts.push(cross(r,e.v)/d);
+      }
+    }
+    cuts.sort((x,y)=>x-y);
+    for (let i=1;i<cuts.length;i++) {
+      const lo=cuts[i-1], hi=cuts[i];
+      if (lo<0 || hi>1 || hi-lo<1e-8) continue;
+      const mid=add(a,v,(lo+hi)/2);
+      const left=field(add(mid,n,0.0001)), right=field(add(mid,n,-0.0001));
+      if (left===right) continue;
+      const ends=[add(a,v,lo),add(a,v,hi)], ids=ends.map(key);
+      const id=ids.slice().sort().join('|');
+      if (ids[0]===ids[1] || segments.has(id)) continue;
+      const inward = left ? n : [-n[0],-n[1]];
+      segments.set(id,{ends,ids,inward});
+      ids.forEach(k=>{
+        if (!joints.has(k)) joints.set(k,[]);
+        joints.get(k).push(inward);
+      });
+    }
+  }
+  // Оба участка получают общий запил, включая переходы стена–короб и углы низких зон.
+  const pos = [];
+  for (const {ends,ids,inward} of segments.values()) {
+    const dirs = ids.map(id=>{
+      const ns = joints.get(id);
+      return ns.length===2 ? bisector(ns[0],ns[1]) : inward;
+    });
+    const section = (i,t) => {
+      const p=add(ends[i],dirs[i],0.15*(1-Math.cos(t)));
+      return [p[0],FIELD-0.17*(1-Math.sin(t)),p[1]];
+    };
+    for (let k=0;k<12;k++) {
+      const t=k*Math.PI/24, u=(k+1)*Math.PI/24;
+      const A=section(0,t), B=section(1,t), C=section(1,u), D=section(0,u);
+      pos.push(...A,...B,...C,...A,...C,...D);
+      // Закрываем свободные торцы у ниш и арок.
+      if (joints.get(ids[0]).length===1) pos.push(ends[0][0],FIELD,ends[0][1],...D,...A);
+      if (joints.get(ids[1]).length===1) pos.push(ends[1][0],FIELD,ends[1][1],...B,...C);
     }
   }
   if (!pos.length) return;
