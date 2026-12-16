@@ -55,3 +55,28 @@ test('потолок: ниши и короба с вкладки «Потоло�
   assert.strictEqual(r(Math.hypot(b.poly[1][0] - b.poly[0][0], b.poly[1][1] - b.poly[0][1])), 1.5);
   assert.deepStrictEqual(run('v3CeilStrips({ plan: { x: 0, y: 0 }, measure: { walls: ["4", "3", "4", "3"] } })'), []);
 });
+
+test('потолок: короб с no3d в 3D не рисуется (его заменяет уровень из ceil3d), в расчёте остаётся', () => {
+  const run = setup();
+  const st = run('v3CeilStrips({ plan: { x: 0, y: 0 }, measure: { walls: ["4", "3", "4", "3"], ceilEls: [' +
+    '{ type: "box", walls: [0], w: "0,4", h: "0,2", no3d: true }, { type: "box", walls: [2], w: "0,3", h: "0,2" }] } })');
+  assert.strictEqual(st.length, 1);
+  assert.strictEqual(st[0].wall, 2);
+});
+
+test('уровни потолка (ceil3d): поле выше, зоны ниже и углубление — со сдвигом комнаты на плане; без ceil3d — нет', () => {
+  const run = setup();
+  const lv = run('v3Levels({ plan: { x: 10, y: 5 }, measure: { ceil3d: { up: "0,2", low: [[[0, 0], [2, 0], [2, 1]]], recess: [{ rect: [1, 1, 3, 2], r: "0,3", h: "0,07" }] } } })');
+  assert.strictEqual(r(lv.up), 0.2);
+  assert.strictEqual(lv.cornice, true);
+  assert.deepStrictEqual(lv.low, [[[10, 5], [12, 5], [12, 6]]]);
+  assert.strictEqual(r(lv.recess[0].h), 0.07);
+  const xs = lv.recess[0].pts.map(p => p[0]), ys = lv.recess[0].pts.map(p => p[1]);
+  assert.deepStrictEqual([r(Math.min(...xs)), r(Math.max(...xs)), r(Math.min(...ys)), r(Math.max(...ys))], [11, 13, 6, 7]);
+  assert.deepStrictEqual(lv.arches, []);
+  const ar = run('v3Levels({ plan: { x: 1, y: 2 }, measure: { ceil3d: { up: "0,2", arches: [{ a: [1, 0], b: [1, 2], t: "0,44", top: "2,6", r: "0,5" }, { a: [0, 0], b: [0, 0.1] }] } } })').arches;
+  assert.strictEqual(ar.length, 1);   // проём короче 0,3 м — не арка
+  assert.deepStrictEqual([ar[0].a, ar[0].b], [[2, 2], [2, 4]]);
+  assert.deepStrictEqual([r(ar[0].t), r(ar[0].top), r(ar[0].r)], [0.44, 2.6, 0.5]);
+  assert.strictEqual(run('v3Levels({ plan: { x: 0, y: 0 }, measure: { walls: ["4"] } })'), null);
+});
