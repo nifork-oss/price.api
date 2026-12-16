@@ -1,5 +1,6 @@
 // Кабинет мастера — 3D-модель помещений по плану квартиры: пол, стены, двери, окна, балконные блоки.
 // Контуры — из плана квартиры (flatItems), проёмы и высоты — как в «Рулетке» (openingSpan, openingVert, wallHeightOf).
+// «Внутри» — вид с высоты глаз: осмотреться пальцем, перейти — касанием пола; потолок виден только снизу.
 // Оси: x плана → x сцены, y плана (вниз) → z сцены, высота — y сцены; вид сверху совпадает с 2D-планом.
 (function () {
 'use strict';
@@ -7,6 +8,9 @@ const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js
 const ORBIT_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js';
 let renderer, scene, camera, controls, frame, host, resizeObserver, dirty = false;
 let threeReady = null;
+let lights = null;
+let inside = false, floors = [], labels = [], yaw = 0, pitch = 0, walk = null, look = null;
+const EYE = 1.6;
 const WALL = 0.12;
 const DOOR_H = 2.0, WIN_H = 1.4;
 const $ = (id) => document.getElementById(id);
@@ -67,6 +71,17 @@ function wallSegment(parent, a, b, t0, t1, y0, y1, thickness, material) {
   const t = (t0 + t1) / 2;
   addBox(parent, t1 - t0, y1 - y0, thickness, a[0] + ux * t, (y0 + y1) / 2, a[1] + uz * t, -Math.atan2(uz, ux), material);
 }
+// дверное полотно, приоткрытое внутрь комнаты (на 80°) — сквозь проём видно соседнюю комнату
+function addDoorLeaf(parent, a, b, t0, t1, h, inner, material) {
+  const w = t1 - t0;
+  if (w < 0.1 || h < 0.1) return;
+  const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz), ux = dx / len, uz = dz / len;
+  let nx = -uz, nz = ux;
+  if ((inner[0] - a[0]) * nx + (inner[1] - a[1]) * nz < 0) { nx = -nx; nz = -nz; }
+  const th = 80 * Math.PI / 180, ddx = ux * Math.cos(th) + nx * Math.sin(th), ddz = uz * Math.cos(th) + nz * Math.sin(th);
+  const hx = a[0] + ux * t0 + nx * (WALL / 2), hz = a[1] + uz * t0 + nz * (WALL / 2);
+  addBox(parent, w, h, 0.04, hx + ddx * w / 2, h / 2, hz + ddz * w / 2, -Math.atan2(ddz, ddx), material);
+}
 function addRoom(parent, item, source, mats) {
   const pts = item.pts || [];
   if (pts.length < 3 || !item.closed) return;
@@ -76,17 +91,19 @@ function addRoom(parent, item, source, mats) {
   shape.closePath();
   const floor = new THREE.Mesh(new THREE.ShapeGeometry(shape), mats.floor);
   floor.rotation.x = -Math.PI / 2; floor.position.y = 0.01; floor.receiveShadow = true;
-  parent.add(floor);
+  parent.add(floor); floors.push(floor);
 
   const m = source && source.measure ? source.measure : { height: item.h, wallHeights: item.wh };
   const openings = item.openings || m.openings || [];
-  let maxH = 0;
+  let maxH = 0, minH = Infinity;
+  // в какую сторону от стены — комната: туда открываются двери
+  const cx = pts.reduce((sum, q) => sum + q[0], 0) / pts.length, cz = pts.reduce((sum, q) => sum + q[1], 0) / pts.length;
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i], b = pts[(i + 1) % pts.length];
     const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
     if (len < 0.03) continue;
     const H = Math.max(1.8, Math.min(6, wallHeightOf(m, i) || 2.7));
-    maxH = Math.max(maxH, H);
+    maxH = Math.max(maxH, H); minH = Math.min(minH, H);
     const parts = [];
     openings.forEach(o => { if (o && Number(o.wall) === i) parts.push(...v3OpeningParts(o, len, H)); });
     parts.sort((x, y) => x.a0 - y.a0);
@@ -98,11 +115,15 @@ function addRoom(parent, item, source, mats) {
       wallSegment(parent, a, b, s, e, p.y1, H, WALL, mats.wall);
       if (p.y0 > 0) wallSegment(parent, a, b, s, e, 0, p.y0, WALL, mats.wall);
       if (p.kind === 'window') wallSegment(parent, a, b, s, e, p.y0, p.y1, 0.03, mats.glass);
-      else wallSegment(parent, a, b, s + 0.03, e - 0.03, 0, p.y1 - 0.02, 0.04, mats.door);
+      else addDoorLeaf(parent, a, b, s + 0.03, e - 0.03, p.y1 - 0.02, [cx, cz], mats.door);
       cursor = e;
     });
     wallSegment(parent, a, b, cursor, len, 0, H, WALL, mats.wall);
   }
+  // потолок: виден снизу, изнутри; сверху (в обзоре) прозрачен и тени не даёт
+  const ceil = new THREE.Mesh(new THREE.ShapeGeometry(shape), mats.ceil);
+  ceil.rotation.x = -Math.PI / 2; ceil.position.y = Number.isFinite(minH) ? minH : 2.7;
+  parent.add(ceil);
   // подпись над комнатой: название и площадь
   const p = flatLabelPoint(pts);
   const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 128;
@@ -113,10 +134,12 @@ function addRoom(parent, item, source, mats) {
   ctx.font = '32px sans-serif'; ctx.fillText((Math.round(flatPolyArea(pts) * 10) / 10).toLocaleString('ru-RU') + ' м²', 256, 100);
   const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false }));
   label.position.set(p[0], (maxH || 2.7) + 0.3, p[1]); label.scale.set(2.4, 0.6, 1);
-  parent.add(label);
+  label.userData.room = { pts, h: Number.isFinite(minH) ? minH : 2.7 };
+  parent.add(label); labels.push(label);
 }
 function disposeScene() {
   if (!scene) return;
+  floors = []; labels = [];
   scene.traverse(o => {
     if (o.geometry) o.geometry.dispose();
     if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(mm => { if (mm.map) mm.map.dispose(); mm.dispose(); });
@@ -125,13 +148,17 @@ function disposeScene() {
 function v3Closed() { return (typeof flatItems === 'function' ? flatItems() : []).filter(it => it.closed && (it.pts || []).length >= 3); }
 function buildScene() {
   disposeScene();
+  setInside(false);
   scene = new THREE.Scene(); scene.background = new THREE.Color(0xe9edf2);
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x8a929c, 0.75));
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x8a929c, 0.75), amb = new THREE.AmbientLight(0xffffff, 0);
+  scene.add(hemi, amb);
   const sun = new THREE.DirectionalLight(0xffffff, 0.55);
+  lights = { hemi, amb, sun };
   sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
   scene.add(sun, sun.target);
   const mats = {
     floor: mat(0xd9cbb0), wall: mat(0xf2efe8), door: mat(0x9a6b45),
+    ceil: new THREE.MeshStandardMaterial({ color: 0xfbfbfa, roughness: 1, side: THREE.BackSide }),
     glass: new THREE.MeshStandardMaterial({ color: 0x6fb2e0, transparent: true, opacity: 0.5, roughness: 0.2 }),
   };
   const group = new THREE.Group(); scene.add(group);
@@ -156,7 +183,94 @@ function buildScene() {
   }
   dirty = true;
 }
+// ——— «Внутри»: камера на высоте глаз ———
+function setInside(on) {
+  inside = on; walk = null; look = null;
+  if (controls) controls.enabled = !on;
+  labels.forEach(l => { l.visible = !on; });
+  // внутри — ровный «комнатный» свет: солнце сквозь потолок не слепит пол, потолок не тёмный
+  if (lights) { lights.sun.intensity = on ? 0.12 : 0.55; lights.hemi.intensity = on ? 0.55 : 0.75; lights.amb.intensity = on ? 0.5 : 0; }
+  if (camera) { camera.fov = on ? 70 : 45; camera.updateProjectionMatrix(); }
+  if (host) {
+    host.querySelector('.v3-hint').textContent = on
+      ? 'Осмотреться — ведите пальцем · Перейти — коснитесь пола · Выйти — «Обзор»'
+      : 'Повернуть — одним пальцем · Приблизить — двумя пальцами · Сдвинуть — двумя пальцами';
+    const b = host.querySelector('[data-view="inside"]'); if (b) b.classList.toggle('on', on);
+  }
+  dirty = true;
+}
+function placeEye() {
+  camera.rotation.order = 'YXZ';
+  camera.rotation.set(pitch, yaw, 0);
+  dirty = true;
+}
+// вход: в комнату под центром обзора (или в самую большую), взгляд — в дальний угол
+function enterInside() {
+  if (!labels.length) return;
+  const t = controls.target;
+  const room = (labels.find(l => inPoly(t.x, t.z, l.userData.room.pts)) ||
+    labels.slice().sort((x, y) => flatPolyArea(y.userData.room.pts) - flatPolyArea(x.userData.room.pts))[0]).userData.room;
+  const p = flatLabelPoint(room.pts);
+  let far = room.pts[0], fd = 0;
+  room.pts.forEach(q => { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d > fd) { fd = d; far = q; } });
+  setInside(true);
+  camera.position.set(p[0], Math.min(EYE, room.h - 0.2), p[1]);
+  yaw = Math.atan2(-(far[0] - p[0]), -(far[1] - p[1])); pitch = 0;
+  placeEye();
+}
+function inPoly(x, z, pts) {
+  let r = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, zi] = pts[i], [xj, zj] = pts[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) r = !r;
+  }
+  return r;
+}
+const raycaster = () => new THREE.Raycaster();
+function walkTo(clientX, clientY) {
+  const r = renderer.domElement.getBoundingClientRect();
+  const ray = raycaster();
+  ray.setFromCamera(new THREE.Vector2((clientX - r.left) / r.width * 2 - 1, -(clientY - r.top) / r.height * 2 + 1), camera);
+  const hit = ray.intersectObjects(scene.children, true).find(h => h.object.isMesh && h.object.visible);
+  if (!hit || floors.indexOf(hit.object) < 0) return;
+  const from = camera.position.clone();
+  const dir = new THREE.Vector3(hit.point.x - from.x, 0, hit.point.z - from.z);
+  const dist = dir.length();
+  if (dist < 0.05) return;
+  // не упираться в стену: останавливаемся чуть раньше
+  const to = from.clone().add(dir.multiplyScalar(Math.max(0, dist - 0.35) / dist));
+  walk = { from, to, start: performance.now(), dur: Math.min(1200, 350 + dist * 180) };
+}
+function step(forward, side) {
+  const v = new THREE.Vector3(-Math.sin(yaw) * forward + Math.cos(yaw) * side, 0, -Math.cos(yaw) * forward - Math.sin(yaw) * side);
+  camera.position.add(v); dirty = true;
+}
+function bindInside(el) {
+  const ptrs = new Map();
+  el.addEventListener('pointerdown', e => {
+    ptrs.set(e.pointerId, e);
+    if (!inside) return;
+    look = ptrs.size === 1 ? { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now() } : null;
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  el.addEventListener('pointermove', e => {
+    if (!inside || !look || ptrs.size !== 1) return;
+    const k = 2.4 / Math.max(300, el.clientHeight);
+    yaw += (e.clientX - look.x) * k; pitch += (e.clientY - look.y) * k;
+    pitch = Math.max(-1.35, Math.min(1.35, pitch));
+    look.x = e.clientX; look.y = e.clientY; placeEye();
+  });
+  const up = e => {
+    ptrs.delete(e.pointerId);
+    if (!inside || !look) return;
+    const tap = Math.hypot(e.clientX - look.sx, e.clientY - look.sy) < 8 && performance.now() - look.t < 400;
+    look = null;
+    if (tap && e.type === 'pointerup') walkTo(e.clientX, e.clientY);
+  };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+}
 function topView() {
+  if (inside) setInside(false);
   const t = controls.target;
   camera.position.set(t.x, Math.max(6, camera.position.distanceTo(t) * 1.1), t.z + 0.001);
   controls.update(); dirty = true;
@@ -168,7 +282,7 @@ function close3D() {
   disposeScene();
   if (controls) controls.dispose();
   if (renderer) { renderer.dispose(); renderer.domElement.remove(); }
-  renderer = scene = camera = controls = null;
+  renderer = scene = camera = controls = null; inside = false; walk = look = null;
   if (host) host.remove();
   host = null;
   // план квартиры под 3D ещё открыт — страница под ним по-прежнему не прокручивается
@@ -186,7 +300,7 @@ async function open3D() {
   }
   close3D();
   host = document.createElement('div'); host.id = 'interactive3DPanel';
-  host.innerHTML = '<div class="v3-head"><b>3D · ' + escapeHtml(obj.name || 'Объект') + '</b><div><button type="button" data-view="top">Сверху</button><button type="button" data-view="reset">Обзор</button><button type="button" data-close aria-label="Закрыть">✕</button></div></div><div class="v3-stage"></div><div class="v3-hint">Повернуть — одним пальцем · Приблизить — двумя пальцами · Сдвинуть — двумя пальцами</div>';
+  host.innerHTML = '<div class="v3-head"><b>3D · ' + escapeHtml(obj.name || 'Объект') + '</b><div><button type="button" data-view="inside">Внутри</button><button type="button" data-view="top">Сверху</button><button type="button" data-view="reset">Обзор</button><button type="button" data-close aria-label="Закрыть">✕</button></div></div><div class="v3-stage"></div><div class="v3-hint">Повернуть — одним пальцем · Приблизить — двумя пальцами · Сдвинуть — двумя пальцами</div>';
   document.body.appendChild(host); document.body.classList.add('measure-open');
   const stage = host.querySelector('.v3-stage');
   renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -202,6 +316,8 @@ async function open3D() {
   host.querySelector('[data-close]').onclick = close3D;
   host.querySelector('[data-view="top"]').onclick = topView;
   host.querySelector('[data-view="reset"]').onclick = buildScene;
+  host.querySelector('[data-view="inside"]').onclick = () => { if (inside) buildScene(); else enterInside(); };
+  bindInside(renderer.domElement);
   resizeObserver = new ResizeObserver(() => {
     if (!renderer || !stage.clientWidth || !stage.clientHeight) return;
     camera.aspect = stage.clientWidth / stage.clientHeight; camera.updateProjectionMatrix();
@@ -212,7 +328,13 @@ async function open3D() {
   const animate = () => {
     if (!renderer) return;
     frame = requestAnimationFrame(animate);
-    controls.update();
+    if (inside) {
+      if (walk) {
+        const k = Math.min(1, (performance.now() - walk.start) / walk.dur), e = k * k * (3 - 2 * k);
+        camera.position.lerpVectors(walk.from, walk.to, e); dirty = true;
+        if (k >= 1) walk = null;
+      }
+    } else controls.update();
     if (dirty) { dirty = false; renderer.render(scene, camera); }
   };
   animate();
@@ -232,7 +354,15 @@ function install() {
   const original = window.renderFlatPlan;
   window.renderFlatPlan = function () { const result = original.apply(this, arguments); addButton(); return result; };
   addButton();
-  window.addEventListener('keydown', e => { if (e.key === 'Escape' && host) close3D(); });
+  window.addEventListener('keydown', e => { 
+    if (!host) return;
+    if (e.key === 'Escape') { close3D(); return; }
+    if (!inside) return;
+    const mv = { ArrowUp: [0.2, 0], KeyW: [0.2, 0], ArrowDown: [-0.2, 0], KeyS: [-0.2, 0], KeyA: [0, -0.2], KeyD: [0, 0.2] }[e.code];
+    if (mv) { e.preventDefault(); step(mv[0], mv[1]); }
+    else if (e.code === 'ArrowLeft') { yaw += 0.08; placeEye(); }
+    else if (e.code === 'ArrowRight') { yaw -= 0.08; placeEye(); }
+  });
 }
 window.v3OpeningParts = v3OpeningParts;   // для проверок
 window.open3D = open3D;
@@ -248,6 +378,7 @@ style.textContent = `
 #interactive3DPanel .v3-stage{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:none}
 #interactive3DPanel canvas{display:block;width:100%;height:100%;outline:none}
 #interactive3DPanel .v3-hint{background:#fff;border-top:1px solid #dfe3e8;padding:9px 12px;color:#5d6878;font-size:12px;line-height:1.4}
+#interactive3DPanel button.on{background:#1d2733;color:#fff;border-color:#1d2733}
 #open3DPlanBtn{background:#1d2733;color:#fff;border-color:#1d2733}
 @media(max-width:480px){#interactive3DPanel .v3-head{flex-wrap:wrap}#interactive3DPanel .v3-head b{width:100%}#interactive3DPanel .v3-head div{width:100%}#interactive3DPanel .v3-head button{flex:1}}
 `;
