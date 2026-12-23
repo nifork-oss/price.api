@@ -77,6 +77,14 @@ const mFmt = n => Number((Math.round(n * 1000) / 1000).toFixed(3)).toLocaleStrin
 const mCount = raw => { const s = String(raw == null ? '' : raw).trim(); if (!s) return 1; const v = evalMeasureExpr(s); return isFinite(v) && v > 0 ? v : 0; };
 const typeLabel = t => t === 'door' ? 'дверь' : t === 'balcony' ? 'балк. блок' : 'окно';
 // Ширина проёма целиком (у балконного блока — окно + дверь)
+// Прямоугольный кессон в локальных координатах замера, в метрах.
+function ceilRecessRect(e) {
+  if (!Array.isArray(e?.rect) || e.rect.length !== 4 || !e.rect.every(Number.isFinite)) return null;
+  const [a,b,c,d]=e.rect;
+  if (Math.abs(c-a)<0.02 || Math.abs(d-b)<0.02) return null;
+  return [Math.min(a,c),Math.min(b,d),Math.max(a,c),Math.max(b,d)];
+}
+
 const openingWidth = o => o.type === 'balcony' ? mNum(o.w) + mNum(o.dw) : mNum(o.w);
 // Высота окна балконного блока: верх окна вровень с верхом двери, поэтому
 // если задан подоконник (от пола до низа окна) — высота окна = дверь − подоконник.
