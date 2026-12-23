@@ -18,6 +18,12 @@ test('дверь: без отступа — по центру стены, отс
   assert.deepStrictEqual(round(run('v3OpeningParts({ type: "door", w: "0,8+0,1", h: "2,1", off: "0,5", from: "end" }, 4, 2.7)')), [{ a0: 2.6, a1: 3.5, y0: 0, y1: 2.1, kind: 'door' }]);
 });
 
+test('проход без двери сохраняет отверстие, но не создаёт створку', () => {
+  const run = setup();
+  const parts = run('v3OpeningParts({ type: "door", pass: true, w: "1,2", h: "2,6", off: "0,7" }, 2.2, 3.2)');
+  assert.deepStrictEqual(round(parts), [{ a0: 0.7, a1: 1.9, y0: 0, y1: 2.6, kind: 'pass' }]);
+});
+
 test('окно: подоконник задан или 0,8 м; не выше стены', () => {
   const run = setup();
   assert.deepStrictEqual(round(run('v3OpeningParts({ type: "window", w: "1,2", h: "1,4", sill: "0,9", off: "0,3" }, 3, 2.7)')), [{ a0: 0.3, a1: 1.5, y0: 0.9, y1: 2.3, kind: 'window' }]);
