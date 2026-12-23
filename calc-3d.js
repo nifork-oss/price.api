@@ -10,7 +10,7 @@ const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js
 const ORBIT_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js';
 let renderer, scene, camera, controls, frame, host, resizeObserver, dirty = false;
 let threeReady = null;
-let lights = null, wallMaterial = null, roofs = [];
+let lights = null, wallMaterial = null, roofs = [], doorLeaves = [];
 let inside = false, floors = [], labels = [], yaw = 0, pitch = 0, walk = null, look = null;
 const EYE = 1.6;
 const WALL = 0.12;
@@ -51,7 +51,7 @@ function v3OpeningParts(o, len, wallH, levels) {
       { a0: bp.win[0], a1: bp.win[1], y0: wy0, y1: top(dh), kind: 'window' },
     ].filter(p => p.a1 - p.a0 > 0.02);
   }
-  if (o.type === 'door') return [{ a0, a1, y0: 0, y1: top(v.y1 > 0 ? v.y1 : DOOR_H), kind: 'door' }];
+  if (o.type === 'door') return [{ a0, a1, y0: 0, y1: top(v.y1 > 0 ? v.y1 : DOOR_H), kind: o.pass ? 'pass' : 'door' }];
   const h = v.y1 - v.y0 > 0 ? v.y1 - v.y0 : WIN_H;
   const y0 = v.y1 - v.y0 > 0 ? v.y0 : Math.max(0, Math.min(0.8, wallH - WIN_H));
   return [{ a0, a1, y0, y1: o.type === 'window' && Array.isArray(levels?.windowToSlab) &&
@@ -75,6 +75,7 @@ function addBox(parent, length, height, depth, x, y, z, angle, material, joins) 
   }
   mesh.position.set(x, y, z); mesh.rotation.y = angle; mesh.castShadow = mesh.receiveShadow = !material.transparent;
   parent.add(mesh);
+  return mesh;
 }
 // кусок стены от t0 до t1 вдоль стены a→b, от y0 до y1 по высоте
 function wallSegment(parent, a, b, t0, t1, y0, y1, thickness, material, joins) {
@@ -245,7 +246,8 @@ function addDoorLeaf(parent, a, b, t0, t1, h, inner, material) {
   if ((inner[0] - a[0]) * nx + (inner[1] - a[1]) * nz < 0) { nx = -nx; nz = -nz; }
   const th = 80 * Math.PI / 180, ddx = ux * Math.cos(th) + nx * Math.sin(th), ddz = uz * Math.cos(th) + nz * Math.sin(th);
   const hx = a[0] + ux * t0 + nx * (WALL / 2), hz = a[1] + uz * t0 + nz * (WALL / 2);
-  addBox(parent, w, h, 0.04, hx + ddx * w / 2, h / 2, hz + ddz * w / 2, -Math.atan2(ddz, ddx), material);
+  const leaf = addBox(parent, w, h, 0.04, hx + ddx * w / 2, h / 2, hz + ddz * w / 2, -Math.atan2(ddz, ddx), material);
+  if (leaf) doorLeaves.push(leaf);
 }
 // Полосы ниш и коробов комнаты в координатах плана квартиры:
 // [{ type: 'niche' | 'box', h, light, poly: [s0, s1, b, a], cutA, cutB }]
@@ -479,7 +481,7 @@ function addRoom(parent, item, source, mats) {
       wallSegment(parent, a, b, s, e, p.y1, H, WALL, mats.wall, v3WallJoins(pts, i));
       if (p.y0 > 0) wallSegment(parent, a, b, s, e, 0, p.y0, WALL, mats.wall, v3WallJoins(pts, i));
       if (p.kind === 'window') wallSegment(parent, a, b, s, e, p.y0, p.y1, 0.03, mats.glass);
-      else addDoorLeaf(parent, a, b, s + 0.03, e - 0.03, p.y1 - 0.02, [cx, cz], mats.door);
+      else if (p.kind === 'door') addDoorLeaf(parent, a, b, s + 0.03, e - 0.03, p.y1 - 0.02, [cx, cz], mats.door);
       cursor = e;
     });
     wallSegment(parent, a, b, cursor, len, 0, H, WALL, mats.wall, v3WallJoins(pts, i));
@@ -527,7 +529,7 @@ function addRoom(parent, item, source, mats) {
 }
 function disposeScene() {
   if (!scene) return;
-  floors = []; labels = []; wallMaterial = null; roofs = [];
+  floors = []; labels = []; wallMaterial = null; roofs = []; doorLeaves = [];
   scene.traverse(o => {
     if (o.geometry) o.geometry.dispose();
     if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(mm => { if (mm.map) mm.map.dispose(); mm.dispose(); });
@@ -596,6 +598,7 @@ function setInside(on) {
   inside = on; walk = null; look = null;
   if (controls) controls.enabled = !on;
   labels.forEach(l => { l.visible = !on; });
+  doorLeaves.forEach(leaf => { leaf.visible = !on; });
   // внутри — ровный «комнатный» свет: солнце сквозь потолок не слепит пол, потолок не тёмный
   if (lights) {
     // Крыша закрывает прямой свет внутри, но не затеняет открытый план в обзоре.
@@ -652,8 +655,8 @@ function walkTo(clientX, clientY) {
   const dir = new THREE.Vector3(hit.point.x - from.x, 0, hit.point.z - from.z);
   const dist = dir.length();
   if (dist < 0.05) return;
-  // не упираться в стену: останавливаемся чуть раньше
-  const to = from.clone().add(dir.multiplyScalar(Math.max(0, dist - 0.35) / dist));
+  // Оставляем запас, но не теряем короткий шаг рядом с проёмом.
+  const to = from.clone().add(dir.multiplyScalar(1 - Math.min(0.35, dist / 2) / dist));
   walk = { from, to, start: performance.now(), dur: Math.min(1200, 350 + dist * 180) };
 }
 function step(forward, side) {
