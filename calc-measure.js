@@ -1166,6 +1166,7 @@ renderMeasure();
 }
 
 function closeMeasure() {
+if (typeof rulerBatchReset === 'function') rulerBatchReset();
 if (cpFull) { cpFull = false; document.body.classList.remove('cp-full-open'); }
 if (cnFull) { cnFull = null; document.body.classList.remove('cp-full-open'); }
 if (typeof molFull !== 'undefined' && molFull) { molFull = null; document.body.classList.remove('cp-full-open'); }
@@ -1235,7 +1236,10 @@ document.querySelectorAll('#measurePanel .mp-tabs .chip').forEach(c => c.classLi
 const body = document.getElementById('mpBody');
 const m = measure;
 let html = '';
-if (measureTab === 'walls') {
+const batch = typeof rulerBatchActive === 'function' && rulerBatchActive();
+document.getElementById('measurePanel').classList.toggle('rl-batch-open', !!batch);
+if (batch) html = rulerBatchHtml();
+else if (measureTab === 'walls') {
 html += rulerSectionHtml() + `<section class="mp-sec">
 <div class="mp-sec-title">Окна и двери</div>
 <div class="mp-mode" role="group" aria-label="Как считать стены">
@@ -1550,6 +1554,7 @@ return measureTab;
 }
 
 function setMeasureTab(tab) {
+if (tab !== 'walls' && typeof rulerBatchReset === 'function') rulerBatchReset();
 if (cpFull) cpToggleFull(false);
 if (cnFull) { cnFull = null; document.body.classList.remove('cp-full-open'); }
 if (typeof molFull !== 'undefined' && molFull) { molFull = null; document.body.classList.remove('cp-full-open'); }
