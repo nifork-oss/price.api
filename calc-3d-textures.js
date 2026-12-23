@@ -7,6 +7,31 @@ const V3Texture = (() => {
   const shade = (a,v) => a.map(x=>clamp(x*v,0,255));
   const gray = v => [v,v,v];
   const hash = (x,y) => frac(sin(x*127.1+y*311.7)*43758.5453);
+  const smooth=t=>t*t*(3-2*t);
+  function field(u,v,nx,ny,seed) {
+    const x=frac(u)*nx,y=frac(v)*ny, ix=Math.floor(x),iy=Math.floor(y);
+    const sx=smooth(frac(x)),sy=smooth(frac(y));
+    const at=(a,b)=>hash((a%nx)+seed,(b%ny)-seed);
+    const low=at(ix,iy)*(1-sx)+at(ix+1,iy)*sx;
+    const high=at(ix,iy+1)*(1-sx)+at(ix+1,iy+1)*sx;
+    return low*(1-sy)+high*sy;
+  }
+  // Нерегулярные проходы инструмента с плавными границами; раппорт замыкается по обеим осям.
+  function decorSample(kind,u,v) {
+    const mass=field(u,v,7,9,13)-0.5;
+    const mottling=field(u,v,29,25,41)-0.5;
+    const dust=field(u,v,95,101,29)-0.5;
+    const sweep=field(u+v+mass*0.12,v-u,10,31,53)-0.5;
+    if (kind==='suede') {
+      const nap=0.64*sweep+0.36*(field(u-2*v,v+u,14,40,67)-0.5);
+      return {color:247+11*mass+18*nap+4*mottling+2*dust,
+              rough:213+42*nap+13*mottling,height:128+30*nap+25*dust};
+    }
+    const marks=0.6*sweep+0.4*(field(2*u-v,v+u,12,24,79)-0.5);
+    const ridge=Math.max(0,0.2-Math.abs(marks-0.09))*5;
+    return {color:245+21*mass+16*marks+8*mottling+3*dust+2*ridge,
+            rough:202-24*marks+20*mottling,height:128+19*mass+33*marks+17*ridge+18*dust};
+  }
   const grout = (x,y,w) => Math.min(x,y,1-x,1-y)<w;
   // Поры и мелкие прожилки непрерывны на стыках повторов.
   const pores=(u,v)=>0.58*sin(tau*(79*u+67*v))+0.42*cos(tau*(61*u-91*v));
@@ -77,13 +102,12 @@ const V3Texture = (() => {
       const r=0.17+0.35*hash(i+3,j);
       return Math.hypot(frac(x)-0.52,frac(y)-0.52)<r ? shade(n>0.57 ? [68,63,58] : [172,152,132],0.91+0.19*n) : shade([213,205,192],0.91+0.13*n);
     }],
-    suede:[2,2,(u,v)=>gray(241+6*cloud(u,v)+2*sin(tau*(51*u+37*v))+2.6*pores(u,v))],
-    microcement:[1.8,1.8,(u,v)=>gray(239+8*cloud(u,v)+3*camber(u,v)+2.2*pores(u,v))],
+    suede:[2.15,1.85,(u,v)=>gray(decorSample('suede',u,v).color)],
+    microcement:[2.4,2.1,(u,v)=>gray(decorSample('microcement',u,v).color)],
     linen:[0.34,0.75,(u,v)=>gray(241+6*cos(tau*22*u)+3*cos(tau*53*u)*cos(tau*4*v)+1.8*cloud(u,v))],
     floral:[0.8,0.92,floral],
     glaze:[0.48,0.44,glaze],
   };
-  function camber(u,v) { return cos(tau*(u-2*v)+sin(tau*2*u)); }
   const has = key => Object.hasOwn(patterns,key);
   const sample = (key,u,v) => patterns[key][2](frac(u),frac(v));
   function map(THREE,key) {
@@ -92,15 +116,34 @@ const V3Texture = (() => {
       const offset=4*(y*size+x);
       data.set([...sample(key,(x+0.5)/size,(y+0.5)/size).map(c=>Math.round(clamp(c,0,255))),255],offset);
     }
+    return makeMap(THREE,data,size,w,h,true);
+  }
+  function makeMap(THREE,data,size,w,h,isColor) {
     const texture=new THREE.DataTexture(data,size,size,THREE.RGBAFormat);
     texture.wrapS=texture.wrapT=THREE.RepeatWrapping;
     texture.repeat.set(1/w,1/h);
     texture.magFilter=THREE.LinearFilter;
     texture.minFilter=THREE.LinearMipMapLinearFilter;
     texture.generateMipmaps=true;
-    texture.encoding=THREE.sRGBEncoding;
+    texture.encoding=isColor ? THREE.sRGBEncoding : THREE.LinearEncoding;
     texture.needsUpdate=true;
     return texture;
   }
-  return {has,sample,map};
+  function decorMaps(THREE,key) {
+    const [w,h]=patterns[key],size=256;
+    const bytes=()=>new Uint8Array(size*size*4);
+    const color=bytes(),rough=bytes(),height=bytes();
+    const write=(buffer,i,v)=>{
+      buffer[i]=buffer[i+1]=buffer[i+2]=Math.round(clamp(v,0,255)); buffer[i+3]=255;
+    };
+    for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
+      const i=4*(y*size+x);
+      const sample=decorSample(key,(x+0.5)/size,(y+0.5)/size);
+      write(color,i,sample.color); write(rough,i,sample.rough); write(height,i,sample.height);
+    }
+    return {map:makeMap(THREE,color,size,w,h,true),roughnessMap:makeMap(THREE,rough,size,w,h,false),
+            bumpMap:makeMap(THREE,height,size,w,h,false)};
+  }
+  const hasDecor=key=>key==='suede' || key==='microcement';
+  return {has,sample,map,hasDecor,decorMaps};
 })();
