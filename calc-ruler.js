@@ -11,6 +11,8 @@
 let rulerTarget = null;   // { kind: 'height' } | { kind: 'wall', idx } | { kind: 'wallH', idx } | { kind: 'op', idx, field } | { kind: 'chk', idx, field }
 let rulerBuf = '';
 let rulerFresh = false;
+let rulerRedo = [];
+let rlWallDraft = null; // направление и длина до подтверждения
 let rulerUndo = [];       // снимки замера для «Отменить»
 let rulerPick = null;     // { type: 'window' | 'door' } — ждём касания стены
 const RL_L_TURNS = ['R', 'R', 'R', 'L', 'R', 'R'];
@@ -36,28 +38,95 @@ return m.walls.some(w => mNum(w) > 0) ? 'free' : '';
 function rlTurns() { if (!Array.isArray(measure.turns)) measure.turns = []; return measure.turns; }
 
 /* ---------- отмена ---------- */
-function rulerSnapshot() {
+function rulerState() {
 const m = measure;
-// углы и начальное направление тоже — иначе после «Отменить» план мог перекоситься
-const snap = JSON.stringify({ shape: m.shape, height: m.height, walls: m.walls, wallHeights: m.wallHeights, turns: m.turns, angles: m.angles || [], startHeading: m.startHeading || 0, openings: m.openings, ceilEls: m.ceilEls || [], radNiches: m.radNiches || [], molding: m.molding || null, wallChecks: m.wallChecks || [] });
+return JSON.stringify({ shape: m.shape || '', height: m.height, walls: m.walls, wallHeights: m.wallHeights || [], turns: m.turns || [], angles: m.angles || [], startHeading: m.startHeading || 0, openings: m.openings, ceilEls: m.ceilEls || [], radNiches: m.radNiches || [], molding: m.molding || null, wallChecks: m.wallChecks || [] });
+}
+function rulerSnapshot() {
+const snap = rulerState();
 if (rulerUndo[rulerUndo.length - 1] !== snap) rulerUndo.push(snap);
 if (rulerUndo.length > 50) rulerUndo.shift();
+rulerRedo = [];
 }
-function rulerUndoLast() {
-const snap = rulerUndo.pop();
-if (!snap) { showAddToast('Отменять нечего'); return; }
+function rulerHistoryStep(from, to, message) {
+const now = rulerState();
+while (from.length && from[from.length - 1] === now) from.pop();
+const snap = from.pop();
+if (!snap) return;
+to.push(now);
+rlWallDraft = null;
+rulerTarget = null;
+rlEditBase = null;
 Object.assign(measure, JSON.parse(snap));
 if (!measure.shape) delete measure.shape;
+document.getElementById('measurePanel').classList.remove('ruler-open');
 saveMeasureDraft();
-// остаёмся на том же поле, если оно ещё существует
-const t = rulerTarget;
-if (t && t.kind === 'wall' && t.idx >= measure.walls.length) rulerTarget = { kind: 'wall', idx: Math.max(0, measure.walls.length - 1) };
-if (t && t.kind === 'op' && !measure.openings[t.idx]) rulerTarget = null;
-if (rulerTarget) { rulerBuf = rulerFieldValue(rulerTarget); rulerFresh = true; }
-else document.getElementById('measurePanel').classList.remove('ruler-open');
 renderMeasure();
+showAddToast(message);
+}
+function rulerUndoLast() { rulerHistoryStep(rulerUndo, rulerRedo, 'Отменено'); }
+function rulerRedoLast() { rulerHistoryStep(rulerRedo, rulerUndo, 'Возвращено'); }
+function rulerResetHistory() {
+rlWallDraft = null; rulerTarget = null; rulerUndo = []; rulerRedo = []; rulerPick = null; rlEditBase = null;
+const panel = document.getElementById('measurePanel');
+if (panel) panel.classList.remove('ruler-open');
+}
+function rulerHistoryHtml() {
+return '<div class="rl-history"><button type="button" class="rl-undo" onclick="rulerUndoLast()" aria-label="Отменить действие" '+ (!rulerUndo.length ? 'disabled' : '') +'>↶ Назад</button><button type="button" class="rl-undo" onclick="rulerRedoLast()" aria-label="Вернуть действие" '+ (!rulerRedo.length ? 'disabled' : '') +'>↷ Вперёд</button></div>';
+}
+
+// Поворот относительно предыдущего направления: + вправо, − влево.
+// В базе остаётся прежний формат: сторона и внутренний угол.
+function rulerWriteTurn(m, idx, deg) {
+if (idx < 1) return;
+const d = rlNormDeg(deg);
+m.turns[idx - 1] = d < 0 ? 'L' : 'R';
+m.angles[idx - 1] = String(180 - Math.abs(d));
+}
+function rulerDraftStart(idx) {
+const exists = mNum(measure.walls[idx]) > 0;
+const turn = idx === 0 ? 0 : exists ? rlTurnDeg(measure, idx - 1, measure.turns || [], 'free') : null;
+rlWallDraft = { idx, exists, len: String(measure.walls[idx] || ''), deg: turn, custom: turn !== null && ![0, 90, -90].includes(turn) };
+}
+function rulerDraftMeasure(d = rlWallDraft) {
+if (!d || d.deg === null) return measure;
+const m = { ...measure, walls: measure.walls.slice(), wallHeights: (measure.wallHeights || []).slice(), turns: (measure.turns || []).slice(), angles: (measure.angles || []).slice() };
+m.walls[d.idx] = d.len;
+if (m.wallHeights[d.idx] == null) m.wallHeights[d.idx] = '';
+rulerWriteTurn(m, d.idx, d.deg);
+return m;
+}
+function rulerDraftReady(d = rlWallDraft) {
+return !!d && Number.isFinite(d.deg) && mNum(d.len) > 0;
+}
+function rulerDraftCommit() {
+if (!rulerDraftReady()) return false;
+const m = rulerDraftMeasure();
+if (JSON.stringify([measure.walls, measure.turns || [], measure.angles || []]) !== JSON.stringify([m.walls, m.turns, m.angles])) rulerSnapshot();
+Object.assign(measure, { walls: m.walls, wallHeights: m.wallHeights, turns: m.turns, angles: m.angles });
+rlWallDraft = null;
+saveMeasureDraft();
+return true;
+}
+function rulerDraftDirection(deg, custom = false) {
+if (!rlWallDraft) return;
+rlWallDraft.deg = deg;
+rlWallDraft.custom = custom;
+renderRulerSketch();
 renderRulerPad();
-showAddToast('Отменено');
+}
+function rulerDraftAngleInput(raw) {
+if (!rlWallDraft) return;
+const v = Number(String(raw).trim().replace(',', '.'));
+rlWallDraft.deg = String(raw).trim() && Number.isFinite(v) ? rlNormDeg(v % 360) : null;
+renderRulerSketch();
+renderRulerPad(true);
+}
+function rulerDraftDirectionHtml() {
+const d = rlWallDraft;
+if (!d || d.idx === 0) return '';
+const button = (label, deg) => `<button type="button" class="rl-tool${!d.custom && d.deg === deg ? ' on' : ''}" aria-pressed="${!d.custom && d.deg === deg}" onclick="rulerDraftDirection(${deg})">${label}</button>`;
+return `<div class="rl-direction-label">Поворот от стены ${d.idx}</div><div class="rl-direction">${button('↑ Прямо', 0)}${button('↰ 90°', -90)}${button('↱ 90°', 90)}<button type="button" class="rl-tool${d.custom ? ' on' : ''}" onclick="rulerDraftDirection(${d.deg === null ? 0 : d.deg}, true)">Угол…</button></div>${d.custom ? `<label class="rl-angle-input">Угол <input type="text" inputmode="text" value="${d.deg === null ? '' : d.deg}" oninput="rulerDraftAngleInput(this.value)" aria-label="Угол поворота в градусах">° <small>− влево, + вправо</small></label>` : ''}`;
 }
 
 /* ---------- геометрия ---------- */
@@ -134,6 +203,10 @@ let rlView = 'plan';      // 'plan' | 'elev'
 let rlElevWall = 0;
 
 function rulerSetView(v) {
+if (rlWallDraft) {
+rlWallDraft = null; rulerTarget = null;
+document.getElementById('measurePanel').classList.remove('ruler-open');
+}
 rlView = v;
 const t = rulerTarget;
 if (v === 'elev' && t) {
@@ -373,7 +446,8 @@ window.addEventListener('resize', () => { if (rlFull) renderRulerSketch(); });
 function renderRulerSketch() {
 const box = document.getElementById('rlSketch');
 if (!box) return;
-const m = measure;
+document.getElementById('measurePanel').classList.toggle('rl-wall-preview', !!rlWallDraft);
+const m = rulerDraftMeasure();
 const shape = rlShape(m);
 if ((!shape || rlView === 'elev') && rlFull) { rlFull = false; box.classList.remove('full'); document.body.classList.remove('rl-full-open'); }
 if (!shape) { box.innerHTML = rulerShapePickerHtml(); const c = document.getElementById('rlCheck'); if (c) c.innerHTML = ''; return; }
@@ -395,7 +469,7 @@ const W = 320, H = rlH(box), P = 38;
 const xs = [0, ...g.segs.map(s => s.x2)], ys = [0, ...g.segs.map(s => s.y2)];
 let ghost = null;
 const draftingLast = rulerTarget && rulerTarget.kind === 'wall' && rulerTarget.idx >= m.walls.length - 1;
-if (shape === 'free' && g.filled === g.segs.length && !g.checkClosed && !rlEditBase && draftingLast) {
+if (!rlWallDraft && shape === 'free' && g.filled === g.segs.length && !g.checkClosed && !rlEditBase && draftingLast) {
 const gl = Math.max(g.avg * 0.45, 0.6);
 ghost = { x1: g.lastX, y1: g.lastY, x2: g.lastX + g.nextDir[0] * gl, y2: g.lastY + g.nextDir[1] * gl };
 xs.push(ghost.x2); ys.push(ghost.y2);
@@ -496,7 +570,7 @@ out += `<path d="M${ax} ${ay}L${bx} ${by}" stroke="#2f6fc0" stroke-width="3" str
 const wh = Array.isArray(m.wallHeights) ? m.wallHeights : [];
 g.segs.forEach(s => {
 const on = s.i === sel || linked(s.i) || s.i === opWall;
-out += `<path d="M${X(s.x1)} ${Y(s.y1)}L${X(s.x2)} ${Y(s.y2)}" stroke="${on ? '#ffc83d' : '#14181f'}" stroke-width="${on ? 8 : 5}" stroke-linecap="square" ${s.empty && !on ? 'stroke-dasharray="6 6" opacity=".35"' : ''}/>`;
+out += `<path d="M${X(s.x1)} ${Y(s.y1)}L${X(s.x2)} ${Y(s.y2)}" stroke="${on ? '#ffc83d' : '#14181f'}" stroke-width="${on ? 8 : 5}" stroke-linecap="square" ${rlWallDraft && s.i === rlWallDraft.idx ? 'stroke-dasharray="7 4"' : s.empty && !on ? 'stroke-dasharray="6 6" opacity=".35"' : ''}/>`;
 if (on) out += `<path d="M${X(s.x1)} ${Y(s.y1)}L${X(s.x2)} ${Y(s.y2)}" stroke="#14181f" stroke-width="1.5"/>`;
 const mx = (X(s.x1) + X(s.x2)) / 2, my = (Y(s.y1) + Y(s.y2)) / 2;
 const own = mNum(wh[s.i]);
@@ -527,7 +601,9 @@ g.segs.forEach(s => {
 const a = mNum(m.angles[s.i]);
 if (!(a > 0) || Math.abs(a - 90) < 0.05 || Math.abs(a - 180) < 0.05 || s.i === g.segs.length - 1 && !g.closed) return;
 const cx = X(s.x2), cy = Y(s.y2);
-out += `<text x="${cx - s.dy * 14 * o2 - s.dx * 12}" y="${cy + s.dx * 14 * o2 - s.dy * 12 + 4}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#c2361f">${mFmt(a)}°</text>`;
+const draftTurn = rlWallDraft && rlWallDraft.idx === s.i + 1 ? rlWallDraft.deg : null;
+const angleLabel = draftTurn !== null ? (draftTurn < 0 ? '↰ ' : '↱ ') + mFmt(Math.abs(draftTurn)) : mFmt(a);
+out += `<text x="${cx - s.dy * 14 * o2 - s.dx * 12}" y="${cy + s.dx * 14 * o2 - s.dy * 12 + 4}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#c2361f">${angleLabel}°</text>`;
 });
 }
 // проёмы
@@ -642,6 +718,7 @@ if (rlDragged) { rlDragged = false; return; }
 rulerEdit('op', i, 'w');
 }
 function rulerMoveOpening() {
+rlWallDraft = null;
 const t = rulerTarget; if (!t || t.kind !== 'op') return;
 rulerPick = { move: t.idx, type: measure.openings[t.idx].type };
 rulerTarget = null;
@@ -663,6 +740,7 @@ showAddToast('Проём убран — можно отменить ↶');
 
 function rulerWallTap(i) {
 if (rlDragged) { rlDragged = false; return; }
+if (rlWallDraft && rlWallDraft.idx === i) return;
 // идёт замер от углов — касание другой стены выбирает её «напротив»
 if (rulerTarget && rulerTarget.kind === 'chk' && rulerCheckCandidates(measure, rulerTarget.idx).includes(i)) { rulerCheckSetOpp(i); return; }
 rulerEdit('wall', i);
@@ -707,6 +785,7 @@ if (o) {
 if (!op.started) {
 // начало перетаскивания: выбираем проём, запоминаем для «Отменить»
 op.started = true;
+rlWallDraft = null;
 rulerSnapshot();
 if (!o.from) o.from = 'start';
 rulerTarget = { kind: 'op', idx: op.i, field: 'off' };
@@ -805,6 +884,7 @@ ${tile('free', 'Своя форма', 'стена за стеной', 'M6 38V6H4
 }
 
 function rulerSetShape(shape) {
+rlWallDraft = null;
 const hasData = measure.walls.some(w => mNum(w) > 0);
 if (hasData && !confirm('Сменить форму комнаты? Длины стен придётся ввести заново (можно отменить кнопкой ↶).')) return;
 rulerSnapshot();
@@ -850,6 +930,7 @@ ${shape && rlView === 'elev' ? `<div class="rl-elev-nav">
 <span id="rlElevNav"></span>
 <button type="button" onclick="rulerElevStep(1)" aria-label="Следующая стена">›</button>
 </div>` : ''}
+${rulerHistoryHtml()}
 <div class="rl-sketch${rlFull && rlView === 'plan' ? ' full' : ''}" id="rlSketch"></div>
 <div class="rl-focus" id="rlFocusSlot" style="display:none"></div>
 ${shape && rlView === 'elev' ? '<div class="rl-elev-sum" id="rlElevSum"></div><button type="button" class="mp-link-btn" onclick="openElevPrintForMeasure()">Печать развёрток со всеми размерами (PDF) →</button><div class="rl-ophint">Коснитесь длины, высоты, окна или двери — откроется клавиатура. Окно: ширина → высота → подоконник → отступ.</div>' : ''}
@@ -864,7 +945,19 @@ ${(m.openings || []).some(o => typeof o.wall === 'number') ? '<div class="rl-oph
 </section>`;
 }
 
+function rulerFreeAngles() {
+const t = rulerTarget;
+if (!t || !confirm('Перейти к своей форме, сохранив размеры стен?')) return;
+rulerSnapshot();
+const g = rulerGeometry(measure);
+measure.turns = g.segs.map((q, i) => rlTurnDeg(measure, i, rlShape(measure) === 'L' ? RL_L_TURNS : [], rlShape(measure)) < 0 ? 'L' : 'R');
+measure.angles = [];
+measure.shape = 'free';
+saveMeasureDraft();
+rulerEdit('wall', t.idx);
+}
 function rulerChangeShape() {
+rlWallDraft = null;
 rulerTarget = null;
 document.getElementById('measurePanel').classList.remove('ruler-open');
 const box = document.getElementById('rlSketch');
@@ -889,7 +982,9 @@ for (const p of parts) { if (v == null) return ''; v = v[isNaN(p) ? p : Number(p
 return v == null ? '' : String(v);
 }
 function rulerStartOpening(type) {
-const t = rulerTarget;
+const pendingNew = rlWallDraft && !rlWallDraft.exists;
+rlWallDraft = null;
+const t = pendingNew ? null : rulerTarget;
 if (t && (t.kind === 'wall' || t.kind === 'wallH')) { rulerAddOpening(type); return; }
 rulerPick = { type };
 rulerTarget = null;
@@ -932,7 +1027,10 @@ rulerTarget = { kind: 'wall', idx };
 rulerAddOpening(type);
 return;
 }
-if (kind === 'wall' && idx >= measure.walls.length) {
+rlWallDraft = null;
+if (kind === 'wall' && rlView === 'plan' && rlShape(measure) === 'free') {
+rulerDraftStart(idx);
+} else if (kind === 'wall' && idx >= measure.walls.length) {
 measure.walls.push('');
 if (!Array.isArray(measure.wallHeights)) measure.wallHeights = [];
 measure.wallHeights[idx] = '';
@@ -943,7 +1041,7 @@ if (rlView === 'elev') {
 if ((kind === 'wall' || kind === 'wallH') && typeof idx === 'number') rlElevWall = idx;
 if (kind === 'op' && measure.openings[idx] && typeof measure.openings[idx].wall === 'number') rlElevWall = measure.openings[idx].wall;
 }
-rulerBuf = rulerFieldValue(rulerTarget);
+rulerBuf = rlWallDraft ? rlWallDraft.len : rulerFieldValue(rulerTarget);
 rulerFresh = true;
 document.getElementById('measurePanel').classList.add('ruler-open');
 rulerToggleKeys(false);
@@ -990,7 +1088,7 @@ const pad = document.querySelector('#measurePanel.ruler-open .rl-pad');
 const want = pad && pad.offsetHeight ? pad.offsetHeight + 'px' : '';
 if (box && box.style.bottom !== want) renderRulerSketch();
 }
-function renderRulerPad() {
+function renderRulerPad(keepDirectionInput = false) {
 setTimeout(rulerFitAbovePad, 0);
 const pad = document.getElementById('rlPad');
 if (!pad || !rulerTarget) return;
@@ -1003,15 +1101,21 @@ document.getElementById('rlPadValue').innerHTML = rulerBuf
 ? `${escapeHtml(rulerBuf)}${t.kind === 'angle' ? '°' : ''}${isExpr && isFinite(val) ? ` <small>= ${mFmt(val)}</small>` : ''}`
 : `<span class="rl-ph">${t.kind === 'angle' ? '90°' : '0'}</span>`;
 document.getElementById('rlUndoBtn').disabled = !rulerUndo.length;
+document.getElementById('rlRedoBtn').disabled = !rulerRedo.length;
+document.querySelectorAll('.rl-history').forEach(el => { el.outerHTML = rulerHistoryHtml(); });
+document.getElementById('rlDoneBtn').textContent = rlWallDraft ? 'Отмена' : 'Готово';
+if (!keepDirectionInput) document.getElementById('rlDirection').innerHTML = rulerDraftDirectionHtml();
+document.getElementById('rlDirection').hidden = !rlWallDraft || rlWallDraft.idx === 0;
+document.getElementById('rlNextBtn').disabled = !!rlWallDraft && !rulerDraftReady();
 let tools = '';
 if (t.kind === 'wall' || t.kind === 'wallH') {
-const gg = rulerGeometry(measure);
-const emptyLast = t.kind === 'wall' && !mNum(measure.walls[t.idx]) && t.idx === measure.walls.length - 1;
+const gg = rulerGeometry(rlWallDraft && !rlWallDraft.exists ? rulerDraftMeasure({ ...rlWallDraft, len: '' }) : measure);
+const emptyLast = t.kind === 'wall' && (rlWallDraft ? !rlWallDraft.exists : !mNum(measure.walls[t.idx]) && t.idx === measure.walls.length - 1);
 const fix = !emptyLast && shape !== 'rect' ? rulerFixOption(t.idx) : null;
 if (fix) {
 tools += `<button type="button" class="rl-tool rl-tool-close" onclick="rulerApplyFix(${t.idx})">${escapeHtml(fix.label)}</button>`;
 }
-if (shape !== 'rect' && emptyLast && gg.closeLen > 0) {
+if (shape !== 'rect' && emptyLast && gg.closeLen > 0 && (!rlWallDraft || rlWallDraft.deg !== null)) {
 tools += `<button type="button" class="rl-tool rl-tool-close" onclick="rulerCloseRoom(${gg.closeLen})">Замкнуть: ${mFmt(gg.closeLen)} м</button>`;
 } else if (shape === 'free' && emptyLast && gg.closeAny) {
 const cc = rulerCornerClose(gg);
@@ -1019,8 +1123,8 @@ if (cc) tools += `<button type="button" class="rl-tool rl-tool-close" onclick="r
 tools += `<button type="button" class="rl-tool${cc ? '' : ' rl-tool-close'}" onclick="rulerCloseAny()">${cc ? 'По прямой' : 'Замкнуть по месту'}: ${mFmt(gg.closeAny.len)} м, угол ${Math.round(gg.closeAny.interior)}°</button>`;
 }
 // «+ Добавить на стену» — в начале ряда, чтобы не прятался за прокруткой
-tools += measureAddMenuHtml(t.idx, 'rl-tool');
-if (shape === 'free' && t.kind === 'wall') {
+if (!rlWallDraft || rlWallDraft.exists) tools += measureAddMenuHtml(t.idx, 'rl-tool');
+if (!rlWallDraft && shape === 'free' && t.kind === 'wall') {
 const tr = rlTurns()[t.idx] === 'L' ? 'L' : 'R';
 const ang = Array.isArray(measure.angles) ? mNum(measure.angles[t.idx]) : 0;
 tools += `<span class="rl-turn-label">После стены:</span>
@@ -1028,10 +1132,11 @@ tools += `<span class="rl-turn-label">После стены:</span>
 <button type="button" class="rl-tool rl-turn${tr === 'L' ? ' on' : ''}" onclick="rulerTurn('L')">↰ Налево</button>
 <button type="button" class="rl-tool${ang && Math.abs(ang - 90) > 0.05 ? ' on' : ''}" onclick="rulerEdit('angle', ${t.idx})">Угол ${ang ? mFmt(ang) : 90}°</button>`;
 }
-if (t.kind === 'wall' && rlView === 'plan' && rulerCheckReady(measure)) tools += `<button type="button" class="rl-tool" onclick="rulerEdit('chk', ${t.idx})">⟂ Замер от углов: до стены или диагональ</button>`;
-tools += `<button type="button" class="rl-tool${t.kind === 'wallH' ? ' on' : ''}" onclick="rulerEdit('${t.kind === 'wallH' ? 'wall' : 'wallH'}', ${t.idx})">Своя высота</button>
+if (t.kind === 'wall' && (!rlWallDraft || rlWallDraft.exists) && rlView === 'plan' && rulerCheckReady(measure)) tools += `<button type="button" class="rl-tool" onclick="rulerEdit('chk', ${t.idx})">⟂ Замер от углов: до стены или диагональ</button>`;
+if (!rlWallDraft || rlWallDraft.exists) tools += `<button type="button" class="rl-tool${t.kind === 'wallH' ? ' on' : ''}" onclick="rulerEdit('${t.kind === 'wallH' ? 'wall' : 'wallH'}', ${t.idx})">Своя высота</button>
 ${shape === 'free' && measure.walls.length > 1 ? `<button type="button" class="rl-tool rl-tool-del" onclick="rulerRemoveWall()">Убрать стену</button>` : ''}`;
 }
+if (t.kind === 'wall' && rlView === 'plan' && (shape === 'rect' || shape === 'L')) tools += '<button type="button" class="rl-tool" onclick="rulerFreeAngles()">Свои углы</button>';
 if (t.kind === 'chk') tools += rulerCheckTools(t);
 if (t.kind === 'angle') {
 const tr = rlTurns()[t.idx] === 'L' ? 'L' : 'R';
@@ -1070,7 +1175,8 @@ else if (t.kind === 'op') {
 const f = rulerOpFields(measure.openings[t.idx]);
 nextLabel = f.indexOf(t.field) < f.length - 1 ? 'Далее →' : 'Готово ✓';
 }
-document.getElementById('rlNextBtn').textContent = nextLabel;
+document.getElementById('rlNextBtn').textContent = rlWallDraft ? 'Принять ✓' : nextLabel;
+if (rlWallDraft) document.getElementById('rlPadLabel').textContent = `Стена ${t.idx + 1} · предпросмотр`;
 document.getElementById('rlBackBtn').disabled = t.kind === 'height';
 }
 
@@ -1132,6 +1238,7 @@ const t = rulerTarget; if (!t) return;
 const c = rulerCornerClose(rulerGeometry(measure));
 if (!c) return;
 rulerSnapshot();
+rlWallDraft = null;
 const n = t.idx; // пустая стена, на которой стоим
 const fmt = v => String(Math.round(v * 1000) / 1000).replace('.', ',');
 const turns = rlTurns();
@@ -1153,11 +1260,17 @@ function rulerCloseAny() {
 const t = rulerTarget; if (!t) return;
 const g = rulerGeometry(measure);
 if (!g.closeAny) return;
+if (rlWallDraft) {
+rlWallDraft.deg = (g.closeAny.dir === 'L' ? -1 : 1) * (180 - g.closeAny.interior);
+rlWallDraft.custom = ![0, 90, -90].includes(rlWallDraft.deg);
+rulerBuf = String(Math.round(g.closeAny.len * 1000) / 1000);
+rulerApply(); return;
+}
 rulerSnapshot();
 const prev = t.idx - 1;
 rlTurns()[prev] = g.closeAny.dir;
 if (!Array.isArray(measure.angles)) measure.angles = [];
-measure.angles[prev] = String(Math.round(g.closeAny.interior * 10) / 10).replace('.', ',');
+measure.angles[prev] = String(g.closeAny.interior).replace('.', ',');
 measure.walls[t.idx] = String(Math.round(g.closeAny.len * 1000) / 1000).replace('.', ',');
 saveMeasureDraft();
 rulerClose();
@@ -1165,6 +1278,12 @@ showAddToast(rulerGeometry(measure).closed ? 'Комната сошлась' : '
 }
 
 function rulerApply() {
+if (rlWallDraft) {
+rlWallDraft.len = rulerBuf;
+renderRulerSketch();
+renderRulerPad();
+return;
+}
 if (rulerTarget.kind === 'chk') rulerCheckEnsure(rulerTarget.idx);
 setMeasurePath(rulerFieldPath(rulerTarget), rulerBuf);
 // у прямоугольной комнаты противоположные стены одинаковые
@@ -1181,7 +1300,7 @@ const bb = b.querySelector('b'); if (bb) bb.textContent = v ? mFmt(v) : '—';
 
 function rulerKey(k) {
 if (!rulerTarget) return;
-if (rulerFresh) rulerSnapshot();
+if (rulerFresh && !rlWallDraft) rulerSnapshot();
 if (rulerFresh && /[0-9,]/.test(k)) rulerBuf = '';
 rulerFresh = false;
 if (k === '⌫') rulerBuf = rulerBuf.slice(0, -1);
@@ -1194,6 +1313,13 @@ rulerApply();
 function rulerNext() {
 if (!rulerTarget) return;
 const t = rulerTarget;
+if (rlWallDraft) {
+const d = rlWallDraft;
+if (!rulerDraftCommit()) return;
+if (d.exists || rulerGeometry(measure).closed) { rulerClose(); return; }
+rulerEdit('wall', d.idx + 1);
+return;
+}
 // на развёртке правим одно значение и остаёмся на этой стене
 if (rlView === 'elev' && (t.kind === 'wall' || t.kind === 'wallH' || t.kind === 'height')) { rulerClose(); return; }
 const shape = rlShape(measure);
@@ -1277,6 +1403,7 @@ btn.setAttribute('aria-label', collapsed ? 'Показать клавиатур�
 }
 
 function rulerClose() {
+rlWallDraft = null;
 rulerToggleKeys(false);
 rlEditBase = null; // правка закончена — чертёж снова подстраивается под экран
 rulerTarget = null;
@@ -1292,6 +1419,7 @@ renderMeasure();
 
 function rulerCloseRoom(len) {
 if (!rulerTarget) return;
+if (rlWallDraft) { rulerBuf = String(Math.round(len * 1000) / 1000); rulerApply(); return; }
 rulerSnapshot();
 rulerBuf = String(Math.round(len * 1000) / 1000).replace('.', ',');
 rulerApply();
@@ -1309,6 +1437,7 @@ renderRulerPad();
 }
 
 function rulerAddOpening(type) {
+rlWallDraft = null;
 const t = rulerTarget; if (!t) return;
 rulerSnapshot();
 const prev = [...measure.openings].reverse().find(o => o.type === type);
@@ -1360,6 +1489,7 @@ return best;
 }
 
 function rulerApplyFix(editedIdx) {
+rlWallDraft = null;
 const fix = rulerFixOption(editedIdx);
 if (!fix) return;
 rulerSnapshot();
@@ -1418,7 +1548,7 @@ const next = list[(k + 1) % list.length];
 const d = rlNormDeg(next.h - w.h);
 m.turns[k] = d >= 0 ? 'R' : 'L';
 const interior = 180 - Math.abs(d);
-m.angles[k] = Math.abs(interior - 90) < 0.05 ? '' : fmt(Math.round(interior * 10) / 10);
+m.angles[k] = Math.abs(interior - 90) < 1e-9 ? '' : String(interior);
 });
 }
 
@@ -1456,6 +1586,7 @@ remapCeilElWalls(m, map);
 }
 
 function rulerRemoveWall() {
+rlWallDraft = null;
 const t = rulerTarget; if (!t) return;
 rulerStartEditSession(); // прежний контур — для пунктира и неподвижного масштаба
 rulerSnapshot();
@@ -1968,10 +2099,14 @@ return out;
 document.addEventListener('keydown', (e) => {
 if (!rulerTarget || !document.getElementById('measurePanel').classList.contains('ruler-open')) return;
 if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
+if (e.shiftKey || e.key.toLowerCase() === 'y') rulerRedoLast(); else rulerUndoLast();
+e.preventDefault(); return;
+}
 const map = { '.': ',', ',': ',', '+': '+', '*': '×', 'x': '×', 'Backspace': '⌫' };
 if (/^[0-9]$/.test(e.key)) { rulerKey(e.key); e.preventDefault(); }
 else if (map[e.key]) { rulerKey(map[e.key]); e.preventDefault(); }
 else if (e.key === 'Enter') { rulerNext(); e.preventDefault(); }
 else if (e.key === 'Escape') { rulerClose(); e.preventDefault(); }
-else if ((e.ctrlKey || e.metaKey) && e.key === 'z') { rulerUndoLast(); e.preventDefault(); }
+
 });
