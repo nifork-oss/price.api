@@ -101,6 +101,19 @@ function v3Map(mats,key) {
   return mats.finishMaps.get(key);
 }
 
+function v3DecorMaps(mats,key) {
+  if (!mats.decorMaps) mats.decorMaps=new Map();
+  if (!mats.decorMaps.has(key)) {
+    const maps=V3Texture.decorMaps(THREE,key);
+    for(const texture of Object.values(maps)) {
+      texture.anisotropy=Math.min(8,renderer?.capabilities.getMaxAnisotropy() || 1);
+      finishTextures.push(texture);
+    }
+    mats.decorMaps.set(key,maps);
+  }
+  return mats.decorMaps.get(key);
+}
+
 function v3FloorMaterial(mats,spec) {
   const key=v3TextureKey(spec?.pattern);
   if (!key) return mats.floor;
@@ -131,12 +144,11 @@ function v3WallMaterial(mats,spec) {
   const key=spec.kind+':'+spec.color+(spec.pattern ? ':'+spec.pattern : '');
   if (!mats.finishes.has(key)) {
     const material=mat(spec.color,spec.kind==='paint' ? 0.78 : 1);
-    if (spec.pattern) {
+    if (spec.kind==='decor' && V3Texture.hasDecor(spec.pattern)) {
+      Object.assign(material,v3DecorMaps(mats,spec.pattern));
+      material.bumpScale=spec.pattern==='suede' ? 0.0025 : 0.0045;
+    } else if (spec.pattern) {
       material.map=v3Map(mats,spec.pattern);
-      if (spec.kind==='decor') {
-        material.bumpMap=material.map;
-        material.bumpScale=0.008;
-      }
     }
     mats.finishes.set(key,material);
     wallMaterials.add(material);
