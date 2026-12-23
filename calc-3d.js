@@ -803,13 +803,16 @@ function disposeScene() {
 function v3Closed(items) { return items.filter(it=>it.closed && (it.pts || []).length>=3); }
 
 // Модель из строки-приложения к расчёту. Остальные замеры по ссылке не используются.
-function v3InvoiceModel(rec) {
-  const entry=(Array.isArray(rec?.items) ? rec.items : []).find(it=>it?.name==='3D-модель квартиры' && it.price===0 && Array.isArray(it.rooms));
-  if (!entry || !Array.isArray(rec.rooms) || typeof flatItem!=='function') return null;
-  const ids=new Set(entry.rooms.map(r=>r?.roomId));
-  const rooms=rec.rooms.filter(r=>{
+function v3InvoiceModel(rec, snapshot) {
+  if (!rec || typeof flatItem!=='function') return null;
+  const entry=(Array.isArray(rec.items) ? rec.items : []).find(it=>it?.name==='3D-модель квартиры' && it.price===0 && Array.isArray(it.rooms));
+  const linked=entry && Array.isArray(rec.rooms) ? rec.rooms : [];
+  const ids=new Set((entry?.rooms || []).map(r=>r?.roomId));
+  const attached=snapshot?.id===rec.id && Array.isArray(snapshot.rooms) ? snapshot.rooms : [];
+  const source=linked.length ? linked.filter(r=>ids.has(r?.id)) : attached;
+  const rooms=source.slice(0,60).filter(r=>{
     const p=r?.measure?.sharePlan3d;
-    return ids.has(r?.id) && p && [p.x,p.y].every(v=>Number.isFinite(v)&&Math.abs(v)<500)
+    return p && [p.x,p.y].every(v=>Number.isFinite(v)&&Math.abs(v)<500)
       && Array.isArray(r.measure.walls) && r.measure.walls.length>=3 && r.measure.walls.length<=60;
   }).map(r=>({id:r.id,measure:r.measure,plan:r.measure.sharePlan3d}));
   const items=v3Closed(rooms.map(r=>flatItem(r.id,r.measure.room,r.measure,r.plan)));

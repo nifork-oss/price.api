@@ -463,11 +463,11 @@ return `<nav class="doc-tabs" aria-label="Документы по объекту
 : `<a class="doc-tab" href="?id=${encodeURIComponent(d.id)}">${escapeHtml(docTabLabel(d))}</a>`).join('')}</nav>`;
 }
 
-function renderInvoice(rec) {
+function renderInvoice(rec, snapshot) {
 document.getElementById('loadingState').style.display = 'none';
 const isEstimate = rec.docType === 'estimate';
 const items = rec.items || [];
-const model3d = typeof v3InvoiceModel === 'function' ? v3InvoiceModel(rec) : null;
+const model3d = typeof v3InvoiceModel === 'function' ? v3InvoiceModel(rec,snapshot) : null;
 let rows = '';
 items.forEach((i, idx) => {
 if (model3d && i.name === '3D-модель квартиры' && i.price === 0 && Array.isArray(i.rooms)) return;
@@ -598,6 +598,27 @@ document.getElementById('vwCard').scrollIntoView({ behavior: 'smooth', block: 's
 }
 
 
+// Снимок для пересылки: фрагмент ссылки остаётся в браузере и не отправляется серверу.
+async function invoiceModelSnapshot(id) {
+const raw = new URLSearchParams(location.hash.slice(1)).get('3d');
+if (!raw || raw.length > 12000 || !/^[A-Za-z0-9_-]+$/.test(raw) || typeof DecompressionStream !== 'function') return null;
+try {
+  const data = Uint8Array.from(atob(raw.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+  const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+  const decoder = new TextDecoder();
+  let length=0, json='';
+  for (;;) {
+    const {value,done}=await reader.read();
+    if (done) break;
+    length+=value.byteLength;
+    if (length>150000) { await reader.cancel(); return null; }
+    json+=decoder.decode(value,{stream:true});
+  }
+  const snapshot=JSON.parse(json+decoder.decode());
+  return snapshot?.id===id && Array.isArray(snapshot.rooms) ? snapshot : null;
+} catch { return null; }
+}
+
 async function loadInvoice() {
 const id = getIdFromUrl();
 if (!id) {
@@ -605,14 +626,14 @@ showError('Ссылка на счёт некорректна — не указа
 return;
 }
 try {
-const res = await fetch(`${WORKER_URL}/invoice?id=${encodeURIComponent(id)}`);
+const [res,snapshot] = await Promise.all([fetch(`${WORKER_URL}/invoice?id=${encodeURIComponent(id)}`),invoiceModelSnapshot(id)]);
 let data = null;
 try { data = await res.json(); } catch (e) { /* пусто */ }
 if (!res.ok) {
 showError((data && data.error) || 'Не удалось найти этот счёт.');
 return;
 }
-renderInvoice(data);
+renderInvoice(data,snapshot);
 } catch (e) {
 console.error('Ошибка загрузки счёта:', e);
 showError('Не удалось загрузить счёт — проверьте подключение к интернету и попробуйте обновить страницу.');

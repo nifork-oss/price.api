@@ -133,6 +133,11 @@ test('ссылка сметы строит общую модель только 
   assert.deepStrictEqual(model.items[0].pts,[[1,2],[5,2],[5,5],[1,5]]);
   c.record.items[0].price=1;
   assert.equal(run(),null);
+  c.record.id='invoice-one';
+  c.snapshot={id:'invoice-two',rooms:[{id:'one',measure}]};
+  assert.equal(vm.runInContext('v3InvoiceModel(record,snapshot)',c),null);
+  c.snapshot.id='invoice-one';
+  assert.equal(vm.runInContext('v3InvoiceModel(record,snapshot).items.length',c),1);
 });
 
 test('напольные текстуры бесшовны по осям и различают материалы проекта', () => {
