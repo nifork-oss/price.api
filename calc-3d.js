@@ -10,7 +10,7 @@ const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js
 const ORBIT_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js';
 let renderer, scene, camera, controls, frame, host, resizeObserver, dirty = false;
 let threeReady = null;
-let lights = null, wallMaterial = null, roofs = [], doorLeaves = [];
+let lights = null, wallMaterials = new Set(), roofs = [], doorLeaves = [], finishTextures = [];
 let inside = false, floors = [], labels = [], yaw = 0, pitch = 0, walk = null, look = null;
 const EYE = 1.6;
 const WALL = 0.12;
@@ -67,6 +67,77 @@ function v3OpeningParts(o, len, wallH, levels) {
 function mat(color, roughness = 0.9) {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
 }
+const V3_FINISHES = {
+  paint: { label:'Покраска', color:'#f8f6f0' },
+  decor: { label:'Декоративка', color:'#c7a687' },
+  wallpaper: { label:'Обои', color:'#e4cabb' },
+};
+
+function v3FinishSpec(value) {
+  const style=value && V3_FINISHES[value.kind];
+  if (!style || !Object.hasOwn(V3_FINISHES,value.kind)) return null;
+  const color=/^#[0-9a-f]{6}$/i.test(value.color || '') ? value.color : style.color;
+  return {kind:value.kind,color};
+}
+
+function v3FinishTexture(kind) {
+  const size=64, data=new Uint8Array(size*size*4);
+  for (let y=0;y<size;y++) for (let x=0;x<size;x++) {
+    const xi=x*2*Math.PI/size, yi=y*2*Math.PI/size;
+    const value=kind==='decor'
+      ? 220+17*Math.sin(3*xi+Math.sin(5*yi))*Math.cos(3*yi)+7*Math.cos(19*yi-17*xi)
+      : 225+14*Math.cos(4*xi)+7*Math.cos(4*xi)*Math.sin(6*yi);
+    const i=4*(y*size+x);
+    data[i]=data[i+1]=data[i+2]=value; data[i+3]=255;
+  }
+  const map=new THREE.DataTexture(data,size,size,THREE.RGBAFormat);
+  map.wrapS=map.wrapT=THREE.RepeatWrapping;
+  map.repeat.set(3,3); map.magFilter=THREE.LinearFilter;
+  map.needsUpdate=true;
+  finishTextures.push(map);
+  return map;
+}
+
+function v3WallMaterial(mats,spec) {
+  if (!spec) return mats.wall;
+  if (!mats.finishes) mats.finishes=new Map();
+  if (!mats.finishMaps) mats.finishMaps=new Map();
+  const key=spec.kind+':'+spec.color;
+  if (!mats.finishes.has(key)) {
+    const material=mat(spec.color,spec.kind==='paint' ? 0.78 : 1);
+    if (spec.kind!=='paint') {
+      if (!mats.finishMaps.has(spec.kind)) mats.finishMaps.set(spec.kind,v3FinishTexture(spec.kind));
+      material.map=mats.finishMaps.get(spec.kind);
+      if (spec.kind==='decor') {
+        material.bumpMap=material.map;
+        material.bumpScale=0.012;
+      }
+    }
+    mats.finishes.set(key,material);
+    wallMaterials.add(material);
+  }
+  return mats.finishes.get(key);
+}
+
+function v3WallFinish(m,i) {
+  const finish=m.finish3d;
+  const wall=v3FinishSpec(finish?.wall);
+  const lower=v3FinishSpec(finish?.lower);
+  const line=lower && typeof molWallLayout==='function' ? molWallLayout(m,i).lines[0] : null;
+  return {wall,lower:line ? lower : null,split:line?.y || 0};
+}
+
+// Слой на боковых и верхнем откосах, внутрь проёма выступает только на миллиметры.
+function v3Reveal(parent,a,b,s,e,lo,hi,material) {
+  const length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+  const dx=(b[0]-a[0])/length,dz=(b[1]-a[1])/length;
+  const angle=-Math.atan2(dz,dx), eps=0.003;
+  const box=(x,y,w,h)=>addBox(parent,w,h,WALL,a[0]+dx*x,y,a[1]+dz*x,angle,material);
+  box(s+eps/2,(lo+hi)/2,eps,hi-lo);
+  box(e-eps/2,(lo+hi)/2,eps,hi-lo);
+  box((s+e)/2,hi-eps/2,e-s,eps);
+}
+
 function addBox(parent, length, height, depth, x, y, z, angle, material, joins) {
   if (!(length > 0.001 && height > 0.001 && depth > 0.001)) return;
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(length, height, depth), material);
@@ -572,26 +643,40 @@ function addRoom(parent, item, source, mats) {
     const H = Math.max(1.8, Math.min(6, wallHeightOf(m, i) || 2.7));
     maxH = Math.max(maxH, H); minH = Math.min(minH, H);
     const parts = [];
-    openings.forEach(o => { if (o && Number(o.wall) === i) parts.push(...v3OpeningParts(o, len, H, m.ceil3d)); });
+    openings.forEach(o => {
+      if (o && Number(o.wall) === i) {
+        const finish=v3FinishSpec(o.finish3d);
+        parts.push(...v3OpeningParts(o,len,H,m.ceil3d).map(p=>({...p,finish})));
+      }
+    });
+    const finish=v3WallFinish(trimMeasure,i);
+    const wall=v3WallMaterial(mats,finish.wall), lower=v3WallMaterial(mats,finish.lower);
+    const wallAt=(s,e,lo,hi)=>{
+      const joins=v3WallJoins(pts,i);
+      if (finish.split>lo) wallSegment(parent,a,b,s,e,lo,Math.min(hi,finish.split),WALL,lower,joins);
+      wallSegment(parent,a,b,s,e,Math.max(lo,finish.split),hi,WALL,wall,joins);
+    };
     parts.sort((x, y) => x.a0 - y.a0);
     let cursor = 0;
     parts.forEach(p => {
       const s = Math.max(cursor, p.a0), e = Math.min(len, p.a1);
       if (e - s < 0.02) return;
-      wallSegment(parent, a, b, cursor, s, 0, H, WALL, mats.wall, v3WallJoins(pts, i));
+      wallAt(cursor,s,0,H);
+      const reveal=p.finish ? v3WallMaterial(mats,p.finish) : null;
       if (p.radius || p.trim) {
         const point=t=>[a[0]+(b[0]-a[0])*t/len,a[1]+(b[1]-a[1])*t/len];
         const from=point(s), to=point(e);
-        if (p.radius) v3Arch(parent,{a:from,b:to,r:p.radius,t:WALL,top:p.y1},H,mats.wall);
-        else wallSegment(parent,a,b,s,e,p.y1,H,WALL,mats.wall);
+        if (p.radius) v3Arch(parent,{a:from,b:to,r:p.radius,t:WALL,top:p.y1},H,reveal ? [wall,reveal] : wall);
+        else wallAt(s,e,p.y1,H);
         v3OpeningTrim(parent,from,to,e-s,p.y1,p.radius||0,p.trim,sign,mats.trim);
-      } else wallSegment(parent, a, b, s, e, p.y1, H, WALL, mats.wall, v3WallJoins(pts, i));
-      if (p.y0 > 0) wallSegment(parent, a, b, s, e, 0, p.y0, WALL, mats.wall, v3WallJoins(pts, i));
+      } else wallAt(s,e,p.y1,H);
+      if (p.y0 > 0) wallAt(s,e,0,p.y0);
+      if (reveal && !p.radius) v3Reveal(parent,a,b,s,e,p.y0,p.y1,reveal);
       if (p.kind === 'window') wallSegment(parent, a, b, s, e, p.y0, p.y1, 0.03, mats.glass);
       else if (p.kind === 'door') addDoorLeaf(parent, a, b, s + 0.03, e - 0.03, p.y1 - 0.02, [cx, cz], mats.door);
       cursor = e;
     });
-    wallSegment(parent, a, b, cursor, len, 0, H, WALL, mats.wall, v3WallJoins(pts, i));
+    wallAt(cursor,len,0,H);
     v3AddWallTrim(parent,trimMeasure,i,a,b,len,sign,mats.trim);
   }
   // потолок: виден снизу, изнутри; сверху (в обзоре) прозрачен и тени не даёт
@@ -602,7 +687,7 @@ function addRoom(parent, item, source, mats) {
   if (up > 0) for (let i = 0; i < pts.length; i++) {
     const a = pts[i], b = pts[(i + 1) % pts.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
     const H = Math.max(1.8, Math.min(6, wallHeightOf(m, i) || 2.7));
-    if (len >= 0.03 && H < FIELD) wallSegment(parent, a, b, 0, len, H - 0.01, FIELD, WALL, mats.wall, v3WallJoins(pts, i));
+    if (len >= 0.03 && H < FIELD) wallSegment(parent, a, b, 0, len, H - 0.01, FIELD, WALL, v3WallMaterial(mats,v3WallFinish(trimMeasure,i).wall), v3WallJoins(pts, i));
   }
   strips.filter(st => st.type === 'niche').forEach(st => shape.holes.push(v3Path(v3Inset(st.poly, 0.004))));
   if (lv) lv.recess.forEach(r => shape.holes.push(v3Path(r.pts)));
@@ -641,7 +726,8 @@ function addRoom(parent, item, source, mats) {
 }
 function disposeScene() {
   if (!scene) return;
-  floors = []; labels = []; wallMaterial = null; roofs = []; doorLeaves = [];
+  floors = []; labels = []; wallMaterials.clear(); roofs = []; doorLeaves = [];
+  finishTextures.forEach(texture=>texture.dispose()); finishTextures=[];
   scene.traverse(o => {
     if (o.geometry) o.geometry.dispose();
     if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(mm => { if (mm.map) mm.map.dispose(); mm.dispose(); });
@@ -674,7 +760,7 @@ function buildScene() {
     light: new THREE.MeshBasicMaterial({ color: 0xffc04d }),
     glass: new THREE.MeshStandardMaterial({ color: 0x6fb2e0, transparent: true, opacity: 0.5, roughness: 0.75 }),
   };
-  wallMaterial = mats.wall;
+  wallMaterials.add(mats.wall);
   const group = new THREE.Group(); scene.add(group);
   const obj = typeof flatObj === 'function' ? flatObj() : null;
   const rooms = obj ? objectRooms(obj) : [];
@@ -703,10 +789,10 @@ function setInside(on) {
   // При взгляде вдоль стены торцы иногда проступают сквозь лицевую
   // грань на стыках. Смещаем глубину пропорционально наклону только
   // внутри помещения, не меняя геометрию, тени и вид сверху.
-  if (wallMaterial) {
-    wallMaterial.polygonOffset = on;
-    wallMaterial.polygonOffsetFactor = 0.85;
-  }
+  wallMaterials.forEach(material=>{
+    material.polygonOffset=on;
+    material.polygonOffsetFactor=0.85;
+  });
   inside = on; walk = null; look = null;
   if (controls) controls.enabled = !on;
   labels.forEach(l => { l.visible = !on; });
@@ -846,6 +932,18 @@ async function open3D() {
   controls.enableDamping = true; controls.dampingFactor = 0.08; controls.maxPolarAngle = Math.PI * 0.495;
   controls.addEventListener('change', () => { dirty = true; });
   buildScene();
+  if (objectRooms(obj).some(r=>v3FinishSpec(r.measure?.finish3d?.wall))) {
+    const legend=document.createElement('div');
+    legend.className='v3-legend';
+    legend.setAttribute('aria-label','Отделки');
+    for (const [kind,style] of Object.entries(V3_FINISHES)) {
+      const item=document.createElement('span');
+      item.className='v3-finish-'+kind;
+      item.textContent=style.label;
+      legend.appendChild(item);
+    }
+    host.insertBefore(legend,host.querySelector('.v3-hint'));
+  }
   host.querySelector('[data-close]').onclick = close3D;
   host.querySelector('[data-view="top"]').onclick = topView;
   host.querySelector('[data-view="reset"]').onclick = buildScene;
@@ -897,6 +995,7 @@ function install() {
     else if (e.code === 'ArrowRight') { yaw -= 0.08; placeEye(); }
   });
 }
+window.v3WallFinish = v3WallFinish;
 window.v3WallTrimParts = v3WallTrimParts;
 window.v3OpeningParts = v3OpeningParts;   // для проверок
 window.v3CeilStrips = v3CeilStrips;
@@ -912,6 +1011,11 @@ style.textContent = `
 #interactive3DPanel .v3-head b{font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #interactive3DPanel .v3-head div{display:flex;gap:5px;flex-shrink:0}
 #interactive3DPanel button{border:1px solid #cfd5dd;background:#fff;color:#1d2733;border-radius:8px;padding:8px 10px;font-size:12px;font-weight:600;font-family:inherit;min-height:36px;cursor:pointer}
+#interactive3DPanel .v3-legend{display:flex;gap:12px;flex-wrap:wrap;padding:6px 12px;background:#fff;color:#384455;font-size:12px}
+#interactive3DPanel .v3-legend span{display:inline-flex;align-items:center;gap:4px}
+#interactive3DPanel .v3-legend span::before{content:"";width:13px;height:13px;border:1px solid #827163;border-radius:3px;background:#f8f6f0}
+#interactive3DPanel .v3-finish-decor::before{background:repeating-linear-gradient(145deg,#c7a687 0 3px,#b99778 3px 4px)}
+#interactive3DPanel .v3-finish-wallpaper::before{background:repeating-linear-gradient(90deg,#e4cabb 0 3px,#c7a897 3px 4px)}
 #interactive3DPanel .v3-stage{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:none}
 #interactive3DPanel canvas{display:block;width:100%;height:100%;outline:none}
 #interactive3DPanel .v3-hint{background:#fff;border-top:1px solid #dfe3e8;padding:9px 12px;color:#5d6878;font-size:12px;line-height:1.4}
