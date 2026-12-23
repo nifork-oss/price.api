@@ -94,6 +94,7 @@ function v3Map(mats,key) {
   if (!mats.finishMaps) mats.finishMaps=new Map();
   if (!mats.finishMaps.has(key)) {
     const map=V3Texture.map(THREE,key);
+    map.anisotropy=Math.min(8,renderer?.capabilities.getMaxAnisotropy() || 1);
     mats.finishMaps.set(key,map);
     finishTextures.push(map);
   }
@@ -272,10 +273,7 @@ function v3WallProfile(parent, shape, a, b, depth, offset, material, decoration=
 
 function v3TrimOffset(sign, depth) { return sign>0 ? WALL/2-0.001 : -WALL/2-depth+0.001; }
 
-// Фигурная ниша: сухая облицовка выступает в комнату, стена остаётся задником.
-function v3GklNiche(m,i,length,height) {
-  const item=Array.isArray(m.wall3dNiches) && m.wall3dNiches.find(n=>n?.wall===i);
-  if (!item || (m.openings || []).some(o=>o.wall===i && openingWidth(o)>0)) return null;
+function v3GklCutout(item,length,height) {
   const [x,width,bottom,shoulder,neck,top,radius,depth]=
     ['x','width','bottom','shoulder','neck','top','radius','depth'].map(k=>v3Num(item[k]));
   if (!(x>=0.02 && width>neck && neck>0.2 && x+width<length-0.02 &&
@@ -284,6 +282,39 @@ function v3GklNiche(m,i,length,height) {
   const inset=(width-neck)/2, left=x+inset, right=left+neck;
   const head=v3ArchHead(neck,top,radius).map(([a,b])=>[a+left,b]);
   return {depth,points:[[x,bottom],[x,shoulder],[left,shoulder],...head,[right,shoulder],[x+width,shoulder],[x+width,bottom]]};
+}
+
+// Старая ниша прилегает к стене; отдельная перегородка задаётся осью на плане.
+function v3GklNiche(m,i,length,height) {
+  const item=Array.isArray(m.wall3dNiches) && m.wall3dNiches.find(n=>n?.wall===i);
+  if (!item || (m.openings || []).some(o=>o.wall===i && openingWidth(o)>0)) return null;
+  return v3GklCutout(item,length,height);
+}
+
+function v3GklScreens(room,height) {
+  const rows=room?.measure?.wall3dScreens, plan=room?.plan;
+  if (!plan || !Array.isArray(rows) || ![plan.x,plan.y].every(Number.isFinite)) return [];
+  const point=p=>Array.isArray(p) && p.length===2 && p.every(Number.isFinite)
+    ? [plan.x+p[0],plan.y+p[1]] : null;
+  return rows.slice(0,12).flatMap(item=>{
+    const a=point(item?.a),b=point(item?.b);
+    if (!a || !b) return [];
+    const length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+    const cutout=v3GklCutout(item,length,height);
+    return cutout ? [{a,b,length,...cutout}] : [];
+  });
+}
+
+function v3AddGklScreens(parent,room,height,mats) {
+  const wall=v3WallMaterial(mats,v3FinishSpec(room?.measure?.finish3d?.wall));
+  for (const screen of v3GklScreens(room,height)) {
+    const {a,b,length,depth,points}=screen;
+    const shape=v3ProfilePath([[0,0],[length,0],[length,height],[0,height]]);
+    shape.holes.push(v3ProfilePath(points,THREE.Path));
+    const mesh=v3WallProfile(parent,shape,a,b,depth,-depth/2,wall,false);
+    mesh.castShadow=true;
+    mesh.userData.gklScreen=true;
+  }
 }
 
 function v3WallExtras(parent,m,i,a,b,length,height,sign,wall,mats) {
@@ -778,6 +809,7 @@ function addRoom(parent, item, source, mats) {
     lv.arches.forEach(ar => v3Arch(parent, v3FitArch(ar, pts), FIELD, mats.wall));
   }
   v3CeilingTrim(parent,source,FIELD,mats.trim);
+  v3AddGklScreens(parent,source,FIELD,mats);
   // подпись над комнатой: название и площадь
   const p = flatLabelPoint(pts);
   const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 128;
@@ -1084,6 +1116,7 @@ function install() {
   });
 }
 window.v3GklNiche = v3GklNiche;
+window.v3GklScreens = v3GklScreens;
 window.v3InvoiceModel = v3InvoiceModel;
 window.v3WallFinish = v3WallFinish;
 window.v3WallTrimParts = v3WallTrimParts;
