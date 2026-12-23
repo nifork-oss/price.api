@@ -111,13 +111,13 @@ function laserReceive(m) {
     laserRenderBtn();
     return;
   }
-  rulerSnapshot();
+  if (typeof rlWallDraft === 'undefined' || !rlWallDraft) rulerSnapshot();
   rulerBuf = laserFmt(m);
   rulerFresh = true;
   rulerApply();
   const val = document.getElementById('rlPadValue');
   if (val) { val.classList.remove('rl-laser-flash'); void val.offsetWidth; val.classList.add('rl-laser-flash'); }
-  if (laserAutoNext() && (t.kind === 'wall' || t.kind === 'height' || t.kind === 'op' || t.kind === 'chk' || t.kind === 'wallH')) rulerNext();
+  if ((typeof rlWallDraft === 'undefined' || !rlWallDraft) && laserAutoNext() && (t.kind === 'wall' || t.kind === 'height' || t.kind === 'op' || t.kind === 'chk' || t.kind === 'wallH')) rulerNext();
 }
 
 // Вписать последний замер в поле, открытое уже после него

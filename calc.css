@@ -1409,3 +1409,35 @@ body.assistant-open .add-toast { z-index: 99; }
 @keyframes rlLaserFlash { from { background: var(--tape); } to { background: transparent; } }
 .rl-laser-flash { animation: rlLaserFlash .8s ease-out; border-radius: 4px; }
 @media (max-width: 420px) { .rl-laser { min-width: 44px; padding: 0 4px; font-size: 20px; } .rl-laser small { display: none; } }
+
+/* Управление стеной — отдельный ряд вне чертежа, без горизонтального скролла. */
+.rl-history { display:flex; gap:6px; margin:4px 0 6px; }
+.rl-history .rl-undo { flex:1; font-size:14px; height:40px; }
+.measure-panel.ruler-open .rl-history { display:none; }
+.rl-pad-top { gap:5px; }
+.rl-pad-top .rl-undo { flex:0 0 36px; width:36px; }
+.rl-direction-label { font-size:12px; color:var(--s-ink2); margin:0 0 3px; }
+.rl-direction { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; margin-bottom:5px; }
+.rl-direction .rl-tool { min-height:40px; padding:3px; font-size:13px; white-space:nowrap; }
+.rl-direction .rl-tool.on { background:var(--tape); border-color:var(--tape); font-weight:700; }
+.rl-angle-input { display:flex; align-items:center; gap:6px; font-size:13px; margin-bottom:5px; }
+.rl-angle-input input { min-width:0; width:76px; height:36px; border:1px solid #c9ced5; border-radius:5px; padding:4px 6px; font:inherit; font-size:16px; }
+.rl-angle-input small { color:var(--s-ink2); }
+@media (max-width:390px) {
+  .rl-pad { padding-left:6px; padding-right:6px; }
+  .rl-pad-top .rl-undo { flex-basis:32px; width:32px; }
+  .rl-pad-top .rl-hide { min-width:42px; padding:0 3px; }
+  .rl-pad-top .rl-done { padding:4px 6px; }
+  .rl-pad-label { font-size:11px; }
+  .rl-keys button { height:42px; }
+}
+
+@media (max-width:480px) {
+  /* Во время предпросмотра метаданные и вкладки возвращаются после принятия/отмены. */
+  .measure-panel.ruler-open.rl-wall-preview .mp-meta,
+  .measure-panel.ruler-open.rl-wall-preview .mp-tabs,
+  .measure-panel.ruler-open.rl-wall-preview .rl-view { display:none; }
+  .measure-panel.ruler-open.rl-wall-preview .mp-body { padding-top:6px; }
+  .measure-panel.ruler-open.rl-wall-preview .rl-keys button { height:38px; }
+  .measure-panel.ruler-open.rl-wall-preview .rl-keys .next { font-size:13px; white-space:nowrap; }
+}

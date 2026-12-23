@@ -1129,6 +1129,7 @@ document.getElementById('mpRoomSaveBtn').style.display = roomMode ? '' : 'none';
 // у помещения объект берётся из счёта — отдельный выбор не нужен
 document.getElementById('mpObject').style.display = roomMode ? 'none' : '';
 if (roomMode) {
+if (typeof rulerResetHistory === 'function') rulerResetHistory();
 // Замер помещения правится отдельно от обычного черновика замера
 const room = measureTarget.roomId ? findObjectRoom(measureTarget.objectId, measureTarget.roomId) : null;
 measure = room ? JSON.parse(JSON.stringify(room.measure)) : newMeasure(measureTarget.objectId);
@@ -1153,6 +1154,7 @@ if (target.fresh && (!isMeasureEmpty(measure) && measureDirty) &&
 !confirm('Начать новый замер? Текущий несохранённый замер пропадёт.')) {
 // оставляем текущий
 } else if (target.fresh) {
+if (typeof rulerResetHistory === 'function') rulerResetHistory();
 measure = newMeasure(wantObj); measureTab = 'walls'; measureDirty = false;
 }
 if (!measure.objectId && wantObj) measure.objectId = wantObj;
@@ -1171,7 +1173,7 @@ if (typeof tileFull !== 'undefined' && tileFull) { tileFull = null; document.bod
 if (typeof maskFull !== 'undefined' && maskFull) { maskFull = null; document.body.classList.remove('cp-full-open'); }
 if (typeof rlFull !== 'undefined' && rlFull) { rlFull = false; document.body.classList.remove('rl-full-open'); }
 cpZoom = 1; cpPan = { x: 0, y: 0 }; cpRot = 0;
-if (typeof rulerTarget !== 'undefined') { rulerTarget = null; rulerUndo = []; rulerPick = null; if (typeof rlEditBase !== "undefined") rlEditBase = null; rlZoom = 1; rlPan = { x: 0, y: 0 }; rlUnderlayAdjust = false; rlLastFit = null; }
+if (typeof rulerTarget !== 'undefined') { rulerTarget = null; rulerUndo = []; rulerRedo = []; rlWallDraft = null; rulerPick = null; if (typeof rlEditBase !== "undefined") rlEditBase = null; rlZoom = 1; rlPan = { x: 0, y: 0 }; rlUnderlayAdjust = false; rlLastFit = null; }
 document.getElementById('measurePanel').classList.remove('ruler-open');
 document.getElementById('measurePanel').classList.remove('open');
 document.body.classList.remove('measure-open');
@@ -1186,6 +1188,7 @@ if (typeof flatAfterMeasure === 'function') flatAfterMeasure();
 
 function startNewMeasure() {
 if (!isMeasureEmpty(measure) && measureDirty && !confirm('Начать новый замер? Текущий несохранённый замер пропадёт.')) return;
+if (typeof rulerResetHistory === 'function') rulerResetHistory();
 measure = newMeasure(measure.objectId);
 measureTab = 'walls';
 measureDirty = false;
@@ -1553,7 +1556,7 @@ if (typeof molFull !== 'undefined' && molFull) { molFull = null; document.body.c
 if (typeof tileFull !== 'undefined' && tileFull) { tileFull = null; document.body.classList.remove('cp-full-open'); }
 if (typeof maskFull !== 'undefined' && maskFull) { maskFull = null; document.body.classList.remove('cp-full-open'); }
 if (typeof rlFull !== 'undefined' && rlFull) { rlFull = false; document.body.classList.remove('rl-full-open'); }
-if (typeof rulerTarget !== 'undefined' && rulerTarget) { rulerTarget = null; document.getElementById('measurePanel').classList.remove('ruler-open'); }
+if (typeof rulerTarget !== 'undefined' && rulerTarget) { rulerTarget = null; rlWallDraft = null; document.getElementById('measurePanel').classList.remove('ruler-open'); }
 measureTab = tab;
 saveMeasureDraft();
 renderMeasure();
@@ -2927,6 +2930,7 @@ if (measureDirty && !isMeasureEmpty(measure) && measure.id !== id &&
 !confirm('Открыть сохранённый замер? Текущий несохранённый замер пропадёт.')) return;
 const copy = JSON.parse(JSON.stringify(m));
 delete copy._where; delete copy._objectName;
+if (typeof rulerResetHistory === 'function') rulerResetHistory();
 measure = copy;
 measureDirty = false;
 measureTab = 'walls';
