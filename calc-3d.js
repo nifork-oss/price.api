@@ -808,7 +808,7 @@ function v3InvoiceModel(rec, snapshot) {
   const entry=(Array.isArray(rec.items) ? rec.items : []).find(it=>it?.name==='3D-модель квартиры' && it.price===0 && Array.isArray(it.rooms));
   const linked=entry && Array.isArray(rec.rooms) ? rec.rooms : [];
   const ids=new Set((entry?.rooms || []).map(r=>r?.roomId));
-  const attached=snapshot?.id===rec.id && Array.isArray(snapshot.rooms) ? snapshot.rooms : [];
+  const attached=snapshot && snapshot.id===rec.id && Array.isArray(snapshot.rooms) ? snapshot.rooms : [];
   const source=linked.length ? linked.filter(r=>ids.has(r?.id)) : attached;
   const rooms=source.slice(0,60).filter(r=>{
     const p=r?.measure?.sharePlan3d;
