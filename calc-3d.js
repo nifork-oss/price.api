@@ -10,6 +10,7 @@ const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js
 const ORBIT_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js';
 let renderer, scene, camera, controls, frame, host, resizeObserver, dirty = false;
 let threeReady = null;
+let activeModel = null;
 let lights = null, wallMaterials = new Set(), roofs = [], doorLeaves = [], finishTextures = [];
 let inside = false, floors = [], labels = [], yaw = 0, pitch = 0, walk = null, look = null;
 const EYE = 1.6;
@@ -71,46 +72,69 @@ const V3_FINISHES = {
   paint: { label:'Покраска', color:'#f8f6f0' },
   decor: { label:'Декоративка', color:'#c7a687' },
   wallpaper: { label:'Обои', color:'#e4cabb' },
+  tile: { label:'Плитка', color:'#ffffff' },
+  bare: { label:'Без отделки', color:'#a9a29a' },
 };
 
 function v3FinishSpec(value) {
   const style=value && V3_FINISHES[value.kind];
   if (!style || !Object.hasOwn(V3_FINISHES,value.kind)) return null;
   const color=/^#[0-9a-f]{6}$/i.test(value.color || '') ? value.color : style.color;
-  return {kind:value.kind,color};
+  const pattern=v3TextureKey(value.pattern,{decor:'suede',wallpaper:'linen',tile:'glaze'}[value.kind]);
+  return {kind:value.kind,color,...(pattern ? {pattern} : {})};
 }
 
-function v3FinishTexture(kind) {
-  const size=64, data=new Uint8Array(size*size*4);
-  for (let y=0;y<size;y++) for (let x=0;x<size;x++) {
-    const xi=x*2*Math.PI/size, yi=y*2*Math.PI/size;
-    const value=kind==='decor'
-      ? 220+17*Math.sin(3*xi+Math.sin(5*yi))*Math.cos(3*yi)+7*Math.cos(19*yi-17*xi)
-      : 225+14*Math.cos(4*xi)+7*Math.cos(4*xi)*Math.sin(6*yi);
-    const i=4*(y*size+x);
-    data[i]=data[i+1]=data[i+2]=value; data[i+3]=255;
+function v3TextureKey(value, fallback) {
+  if (typeof V3Texture === 'undefined') return null;
+  if (V3Texture.has(value)) return value;
+  return V3Texture.has(fallback) ? fallback : null;
+}
+
+function v3Map(mats,key) {
+  if (!mats.finishMaps) mats.finishMaps=new Map();
+  if (!mats.finishMaps.has(key)) {
+    const map=V3Texture.map(THREE,key);
+    mats.finishMaps.set(key,map);
+    finishTextures.push(map);
   }
-  const map=new THREE.DataTexture(data,size,size,THREE.RGBAFormat);
-  map.wrapS=map.wrapT=THREE.RepeatWrapping;
-  map.repeat.set(3,3); map.magFilter=THREE.LinearFilter;
-  map.needsUpdate=true;
-  finishTextures.push(map);
-  return map;
+  return mats.finishMaps.get(key);
+}
+
+function v3FloorMaterial(mats,spec) {
+  const key=v3TextureKey(spec?.pattern);
+  if (!key) return mats.floor;
+  if (!mats.floorFinishes) mats.floorFinishes=new Map();
+  if (!mats.floorFinishes.has(key)) {
+    const material=mat(0xffffff,key.includes('Marble') ? 0.4 : 0.88);
+    material.map=v3Map(mats,key);
+    mats.floorFinishes.set(key,material);
+  }
+  return mats.floorFinishes.get(key);
+}
+
+function v3WallSections(m,i,s,e) {
+  const rows=Array.isArray(m.finish3d?.sections) ? m.finish3d.sections : [];
+  const relevant=rows.slice(0,40).filter(r=>r?.wall===i).map(r=>({
+    start:Math.max(s,v3Num(r.from)),end:Math.min(e,r.to==null ? e : v3Num(r.to)),finish:v3FinishSpec(r),
+  })).filter(r=>r.finish && r.end>r.start);
+  const pts=[...new Set([s,e,...relevant.flatMap(r=>[r.start,r.end])])].sort((a,b)=>a-b);
+  return pts.slice(1).map((b,j)=>{
+    const a=pts[j], mid=(a+b)/2;
+    return {start:a,end:b,finish:relevant.find(r=>mid>=r.start && mid<r.end)?.finish || null};
+  });
 }
 
 function v3WallMaterial(mats,spec) {
   if (!spec) return mats.wall;
   if (!mats.finishes) mats.finishes=new Map();
-  if (!mats.finishMaps) mats.finishMaps=new Map();
-  const key=spec.kind+':'+spec.color;
+  const key=spec.kind+':'+spec.color+(spec.pattern ? ':'+spec.pattern : '');
   if (!mats.finishes.has(key)) {
     const material=mat(spec.color,spec.kind==='paint' ? 0.78 : 1);
-    if (spec.kind!=='paint') {
-      if (!mats.finishMaps.has(spec.kind)) mats.finishMaps.set(spec.kind,v3FinishTexture(spec.kind));
-      material.map=mats.finishMaps.get(spec.kind);
+    if (spec.pattern) {
+      material.map=v3Map(mats,spec.pattern);
       if (spec.kind==='decor') {
         material.bumpMap=material.map;
-        material.bumpScale=0.012;
+        material.bumpScale=0.008;
       }
     }
     mats.finishes.set(key,material);
@@ -160,7 +184,13 @@ function wallSegment(parent, a, b, t0, t1, y0, y1, thickness, material, joins) {
   const dx = b[0] - a[0], dz = b[1] - a[1];
   const len = Math.hypot(dx, dz), ux = dx / len, uz = dz / len;
   const t = (t0 + t1) / 2;
-  addBox(parent, t1 - t0, y1 - y0, thickness, a[0] + ux * t, (y0 + y1) / 2, a[1] + uz * t, -Math.atan2(uz, ux), material, joins && [t0 < 1e-6 ? joins[0] : 0, t1 > len - 1e-6 ? joins[1] : 0]);
+  const h=(y0+y1)/2;
+  const mesh=addBox(parent,t1-t0,y1-y0,thickness,a[0]+ux*t,h,a[1]+uz*t,-Math.atan2(uz,ux),material,
+    joins && [t0 < 1e-6 ? joins[0] : 0, t1 > len - 1e-6 ? joins[1] : 0]);
+  if (mesh && material.map) {
+    const {position,uv}=mesh.geometry.attributes;
+    for (let i=0;i<uv.count;i++) uv.setXY(i,t+position.getX(i),h+position.getY(i));
+  }
 }
 // Уровни потолка из замера в координатах плана квартиры:
 // measure.ceil3d = { up: '0,2', cornice: true, low: [[[x, y], …], …], recess: [{ rect: [x0, y0, x1, y1], r: '0,45', h: '0,07' }] }
@@ -241,6 +271,39 @@ function v3WallProfile(parent, shape, a, b, depth, offset, material, decoration=
 }
 
 function v3TrimOffset(sign, depth) { return sign>0 ? WALL/2-0.001 : -WALL/2-depth+0.001; }
+
+// Фигурная ниша: сухая облицовка выступает в комнату, стена остаётся задником.
+function v3GklNiche(m,i,length,height) {
+  const item=Array.isArray(m.wall3dNiches) && m.wall3dNiches.find(n=>n?.wall===i);
+  if (!item || (m.openings || []).some(o=>o.wall===i && openingWidth(o)>0)) return null;
+  const [x,width,bottom,shoulder,neck,top,radius,depth]=
+    ['x','width','bottom','shoulder','neck','top','radius','depth'].map(k=>v3Num(item[k]));
+  if (!(x>=0.02 && width>neck && neck>0.2 && x+width<length-0.02 &&
+      bottom>0 && shoulder>bottom && top>shoulder && top<height-0.02 &&
+      radius>0 && radius<=neck/2 && top-radius>shoulder && depth>=0.02 && depth<=0.4)) return null;
+  const inset=(width-neck)/2, left=x+inset, right=left+neck;
+  const head=v3ArchHead(neck,top,radius).map(([a,b])=>[a+left,b]);
+  return {depth,points:[[x,bottom],[x,shoulder],[left,shoulder],...head,[right,shoulder],[x+width,shoulder],[x+width,bottom]]};
+}
+
+function v3WallExtras(parent,m,i,a,b,length,height,sign,wall,mats) {
+  const rect=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+  if (m.finish3d?.showUnfinished && typeof coversCompute==='function') {
+    const bare=v3WallMaterial(mats,v3FinishSpec({kind:'bare'}));
+    for (const piece of coversCompute(m).pieces.filter(p=>p.wall===i)) {
+      const [x0,x1]=piece.span;
+      if (x1-x0<=0.005 || piece.top-piece.bottom<=0.005) continue;
+      const shape=v3ProfilePath(rect(x0,piece.bottom,x1,piece.top));
+      v3WallProfile(parent,shape,a,b,0.004,v3TrimOffset(sign,0.004),bare);
+    }
+  }
+  const niche=v3GklNiche(m,i,length,height);
+  if (!niche) return;
+  const shape=v3ProfilePath(rect(0,0,length,height));
+  shape.holes.push(v3ProfilePath(niche.points,THREE.Path));
+  const mesh=v3WallProfile(parent,shape,a,b,niche.depth,v3TrimOffset(sign,niche.depth),wall,false);
+  mesh.userData.gklNiche=true;
+}
 
 function v3OpeningTrim(parent,a,b,w,h,r,trim,sign,material) {
   if (!(trim>0)) return;
@@ -624,7 +687,7 @@ function addRoom(parent, item, source, mats) {
   shape.moveTo(pts[0][0], -pts[0][1]);
   for (let i = 1; i < pts.length; i++) shape.lineTo(pts[i][0], -pts[i][1]);
   shape.closePath();
-  const floor = new THREE.Mesh(new THREE.ShapeGeometry(shape), mats.floor);
+  const floor = new THREE.Mesh(new THREE.ShapeGeometry(shape),v3FloorMaterial(mats,source?.measure?.finish3d?.floor));
   floor.rotation.x = -Math.PI / 2; floor.position.y = 0.01; floor.receiveShadow = true;
   parent.add(floor); floors.push(floor);
 
@@ -654,7 +717,10 @@ function addRoom(parent, item, source, mats) {
     const wallAt=(s,e,lo,hi)=>{
       const joins=v3WallJoins(pts,i);
       if (finish.split>lo) wallSegment(parent,a,b,s,e,lo,Math.min(hi,finish.split),WALL,lower,joins);
-      wallSegment(parent,a,b,s,e,Math.max(lo,finish.split),hi,WALL,wall,joins);
+      for (const section of v3WallSections(trimMeasure,i,s,e)) {
+        const material=section.finish ? v3WallMaterial(mats,section.finish) : wall;
+        wallSegment(parent,a,b,section.start,section.end,Math.max(lo,finish.split),hi,WALL,material,joins);
+      }
     };
     parts.sort((x, y) => x.a0 - y.a0);
     let cursor = 0;
@@ -678,6 +744,7 @@ function addRoom(parent, item, source, mats) {
     });
     wallAt(cursor,len,0,H);
     v3AddWallTrim(parent,trimMeasure,i,a,b,len,sign,mats.trim);
+    v3WallExtras(parent,trimMeasure,i,a,b,len,H,sign,wall,mats);
   }
   // потолок: виден снизу, изнутри; сверху (в обзоре) прозрачен и тени не даёт
   const CH = Number.isFinite(minH) ? minH : 2.7;
@@ -733,7 +800,21 @@ function disposeScene() {
     if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(mm => { if (mm.map) mm.map.dispose(); mm.dispose(); });
   });
 }
-function v3Closed() { return (typeof flatItems === 'function' ? flatItems() : []).filter(it => it.closed && (it.pts || []).length >= 3); }
+function v3Closed(items) { return items.filter(it=>it.closed && (it.pts || []).length>=3); }
+
+// Модель из строки-приложения к расчёту. Остальные замеры по ссылке не используются.
+function v3InvoiceModel(rec) {
+  const entry=(Array.isArray(rec?.items) ? rec.items : []).find(it=>it?.name==='3D-модель квартиры' && it.price===0 && Array.isArray(it.rooms));
+  if (!entry || !Array.isArray(rec.rooms) || typeof flatItem!=='function') return null;
+  const ids=new Set(entry.rooms.map(r=>r?.roomId));
+  const rooms=rec.rooms.filter(r=>{
+    const p=r?.measure?.sharePlan3d;
+    return ids.has(r?.id) && p && [p.x,p.y].every(v=>Number.isFinite(v)&&Math.abs(v)<500)
+      && Array.isArray(r.measure.walls) && r.measure.walls.length>=3 && r.measure.walls.length<=60;
+  }).map(r=>({id:r.id,measure:r.measure,plan:r.measure.sharePlan3d}));
+  const items=v3Closed(rooms.map(r=>flatItem(r.id,r.measure.room,r.measure,r.plan)));
+  return items.length ? {name:rec.objectName || rec.title || 'Квартира',rooms,items} : null;
+}
 function buildScene() {
   disposeScene();
   renderer.shadowMap.needsUpdate = true;
@@ -762,9 +843,7 @@ function buildScene() {
   };
   wallMaterials.add(mats.wall);
   const group = new THREE.Group(); scene.add(group);
-  const obj = typeof flatObj === 'function' ? flatObj() : null;
-  const rooms = obj ? objectRooms(obj) : [];
-  v3Closed().forEach(item => addRoom(group, item, rooms.find(r => r.id === item.id), mats));
+  activeModel.items.forEach(item=>addRoom(group,item,activeModel.rooms.find(r=>r.id===item.id),mats));
   const bounds = new THREE.Box3().setFromObject(group);
   if (!bounds.isEmpty()) {
     const size = bounds.getSize(new THREE.Vector3()), center = bounds.getCenter(new THREE.Vector3());
@@ -899,25 +978,29 @@ function close3D() {
   disposeScene();
   if (controls) controls.dispose();
   if (renderer) { renderer.dispose(); renderer.domElement.remove(); }
-  renderer = scene = camera = controls = null; inside = false; walk = look = null;
+  renderer = scene = camera = controls = activeModel = null; inside = false; walk = look = null;
   if (host) host.remove();
   host = null;
   // план квартиры под 3D ещё открыт — страница под ним по-прежнему не прокручивается
   const flat = $('flatPanel');
   if (!(flat && flat.classList.contains('open'))) document.body.classList.remove('measure-open');
 }
-async function open3D() {
-  const obj = typeof flatObj === 'function' ? flatObj() : null;
-  if (!obj) { alert('Сначала выберите объект.'); return; }
-  if (!v3Closed().length) { alert('Для 3D нужна хотя бы одна замкнутая комната на плане: допишите стены в её замере.'); return; }
+async function open3D(model) {
+  if (!model?.items) {
+    const obj=typeof flatObj==='function' ? flatObj() : null;
+    if (!obj) { alert('Сначала выберите объект.'); return; }
+    model={name:obj.name,rooms:objectRooms(obj),items:v3Closed(flatItems())};
+  }
+  if (!model.items.length) { alert('Для 3D нужна хотя бы одна замкнутая комната на плане.'); return; }
   try {
     await ensureThree();
   } catch (e) {
     alert(e.message || 'Не удалось загрузить 3D-библиотеку'); return;
   }
   close3D();
+  activeModel=model;
   host = document.createElement('div'); host.id = 'interactive3DPanel';
-  host.innerHTML = '<div class="v3-head"><b>3D · ' + escapeHtml(obj.name || 'Объект') + '</b><div><button type="button" data-view="inside">Внутри</button><button type="button" data-view="top">Сверху</button><button type="button" data-view="reset">Обзор</button><button type="button" data-close aria-label="Закрыть">✕</button></div></div><div class="v3-stage"></div><div class="v3-hint">Повернуть — одним пальцем · Приблизить — двумя пальцами · Сдвинуть — двумя пальцами</div>';
+  host.innerHTML = '<div class="v3-head"><b>3D · ' + escapeHtml(model.name || 'Объект') + '</b><div><button type="button" data-view="inside">Внутри</button><button type="button" data-view="top">Сверху</button><button type="button" data-view="reset">Обзор</button><button type="button" data-close aria-label="Закрыть">✕</button></div></div><div class="v3-stage"></div><div class="v3-hint">Повернуть — одним пальцем · Приблизить — двумя пальцами · Сдвинуть — двумя пальцами</div>';
   document.body.appendChild(host); document.body.classList.add('measure-open');
   const stage = host.querySelector('.v3-stage');
   renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -932,11 +1015,13 @@ async function open3D() {
   controls.enableDamping = true; controls.dampingFactor = 0.08; controls.maxPolarAngle = Math.PI * 0.495;
   controls.addEventListener('change', () => { dirty = true; });
   buildScene();
-  if (objectRooms(obj).some(r=>v3FinishSpec(r.measure?.finish3d?.wall))) {
+  if (model.rooms.some(r=>v3FinishSpec(r.measure?.finish3d?.wall))) {
     const legend=document.createElement('div');
     legend.className='v3-legend';
     legend.setAttribute('aria-label','Отделки');
     for (const [kind,style] of Object.entries(V3_FINISHES)) {
+      if (kind==='tile' && !model.rooms.some(r=>r.measure?.finish3d?.sections?.some(s=>s.kind==='tile'))) continue;
+      if (kind==='bare' && !model.rooms.some(r=>r.measure?.finish3d?.showUnfinished)) continue;
       const item=document.createElement('span');
       item.className='v3-finish-'+kind;
       item.textContent=style.label;
@@ -995,6 +1080,8 @@ function install() {
     else if (e.code === 'ArrowRight') { yaw -= 0.08; placeEye(); }
   });
 }
+window.v3GklNiche = v3GklNiche;
+window.v3InvoiceModel = v3InvoiceModel;
 window.v3WallFinish = v3WallFinish;
 window.v3WallTrimParts = v3WallTrimParts;
 window.v3OpeningParts = v3OpeningParts;   // для проверок
@@ -1006,7 +1093,7 @@ window.close3D = close3D;
 if (!document.head) return;   // проверки в Node — без страницы
 const style = document.createElement('style');
 style.textContent = `
-#interactive3DPanel{position:fixed;inset:0;z-index:10020;background:#f4f6f8;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#interactive3DPanel{color:#202833;position:fixed;inset:0;z-index:10020;background:#f4f6f8;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 #interactive3DPanel .v3-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#fff;border-bottom:1px solid #dfe3e8;min-height:54px}
 #interactive3DPanel .v3-head b{font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #interactive3DPanel .v3-head div{display:flex;gap:5px;flex-shrink:0}
@@ -1016,6 +1103,7 @@ style.textContent = `
 #interactive3DPanel .v3-legend span::before{content:"";width:13px;height:13px;border:1px solid #827163;border-radius:3px;background:#f8f6f0}
 #interactive3DPanel .v3-finish-decor::before{background:repeating-linear-gradient(145deg,#c7a687 0 3px,#b99778 3px 4px)}
 #interactive3DPanel .v3-finish-wallpaper::before{background:repeating-linear-gradient(90deg,#e4cabb 0 3px,#c7a897 3px 4px)}
+#interactive3DPanel .v3-finish-tile::before{background:repeating-linear-gradient(45deg,#607360 0 3px,#a8986f 3px 4px)}
 #interactive3DPanel .v3-stage{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:none}
 #interactive3DPanel canvas{display:block;width:100%;height:100%;outline:none}
 #interactive3DPanel .v3-hint{background:#fff;border-top:1px solid #dfe3e8;padding:9px 12px;color:#5d6878;font-size:12px;line-height:1.4}

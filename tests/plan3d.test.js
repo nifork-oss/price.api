@@ -120,3 +120,25 @@ test('граница цвета берёт высоту молдинга тол�
     wall:{kind:'decor',color:'#dfc8b3'},lower:null,split:0,
   });
 });
+
+test('ссылка сметы строит общую модель только из явно приложенных комнат', () => {
+  const c = loadCalc(['calc-measure.js','calc-ruler.js','calc-flat.js','calc-3d-textures.js','calc-3d.js']);
+  const measure = {room:'Холл',shape:'rect',walls:['4','3','4','3'],height:'3',sharePlan3d:{x:1,y:2}};
+  c.record = {title:'Расчёт',items:[],rooms:[{id:'one',measure},{id:'other',measure}]};
+  const run = () => JSON.parse(vm.runInContext('JSON.stringify(v3InvoiceModel(record))',c));
+  assert.equal(run(),null);
+  c.record.items=[{name:'3D-модель квартиры',price:0,rooms:[{roomId:'one'}]}];
+  const model=run();
+  assert.equal(model.rooms.length,1);
+  assert.deepStrictEqual(model.items[0].pts,[[1,2],[5,2],[5,5],[1,5]]);
+  c.record.items[0].price=1;
+  assert.equal(run(),null);
+});
+
+test('напольные текстуры бесшовны по осям и различают материалы проекта', () => {
+  const c=loadCalc(['calc-3d-textures.js']);
+  const run=code=>JSON.parse(vm.runInContext('JSON.stringify('+code+')',c));
+  assert.deepStrictEqual(run('V3Texture.sample("checker",0.125,0.125)'),run('V3Texture.sample("checker",1.125,1.125)'));
+  assert.notDeepStrictEqual(run('V3Texture.sample("checker",0.125,0.125)'),run('V3Texture.sample("checker",0.375,0.125)'));
+  assert.notDeepStrictEqual(run('V3Texture.sample("darkMarble",0.3,0.7)'),run('V3Texture.sample("paleMarble",0.3,0.7)'));
+});
