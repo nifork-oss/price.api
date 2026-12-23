@@ -6,7 +6,7 @@ const vm = require('vm');
 const { loadCalc } = require('./load.js');
 
 function setup() {
-  const c = loadCalc(['calc-measure.js', 'calc-ruler.js', 'calc-3d.js']);
+  const c = loadCalc(['calc-measure.js', 'calc-ruler.js', 'calc-molding.js', 'calc-3d.js']);
   return code => JSON.parse(vm.runInContext('JSON.stringify(' + code + ')', c));
 }
 const r = v => Math.round(v * 1000) / 1000;
@@ -85,4 +85,27 @@ test('уровни потолка (ceil3d): поле выше, зоны ниже
   assert.deepStrictEqual([ar[0].a, ar[0].b], [[2, 2], [2, 4]]);
   assert.deepStrictEqual([r(ar[0].t), r(ar[0].top), r(ar[0].r)], [0.44, 2.6, 0.5]);
   assert.strictEqual(run('v3Levels({ plan: { x: 0, y: 0 }, measure: { walls: ["4"] } })'), null);
+});
+
+test('радиус и обрамление применяются к проходу, а прямоугольный портал остаётся открытым', () => {
+  const run = setup();
+  const arc = run('v3OpeningParts({type:"door",pass:true,w:"1,4",h:"2,6",off:"0,65",archRadius:"0,8",archTrimMm:60},2.7,3.37)');
+  assert.deepStrictEqual(round(arc), [{a0:0.65,a1:2.05,y0:0,y1:2.6,kind:'pass',radius:0.7,trim:0.06}]);
+  const portal = run('v3OpeningParts({type:"door",pass:true,w:"1,2",h:"2,6",archTrimMm:60},2.2,3.2)');
+  assert.strictEqual(portal[0].radius, undefined);
+  assert.strictEqual(portal[0].kind, 'pass');
+});
+
+test('плинтус и нижний молдинг прерываются у мебели и открытого прохода', () => {
+  const run = setup();
+  const parts = run('v3WallTrimParts({height:"3",walls:["4","3","4","3"],shape:"rect", openings:[{type:"door",pass:true,wall:0,off:"1,5",w:"1",h:"2,1"}],covers:[{wall:0,off:"0",w:"0,7",h:"2"}],molding:{plinth:{on:true,walls:[0]},wall:[{type:"line",walls:[0],y:"0,9"}]}},0,4)');
+  assert.deepStrictEqual(parts.map(p=>[r(p.x0),r(p.x1),p.depth]),[[0.7,1.5,0.015],[2.5,4,0.015],[0.7,1.5,0.01],[2.5,4,0.01]]);
+});
+
+test('потолочный кессон сохраняет глубину и размеры внутреннего карниза', () => {
+  const run = setup();
+  const model = run('v3Levels({plan:{x:1,y:2},measure:{ceil3d:{down:"0,2",recess:[{rect:[0.3,0.2,2,0.8],h:"0,15",cornice:true,corniceMm:{height:80,width:80}},{rect:[0,0,0,2]}]}}})');
+  assert.strictEqual(model.down,0.2);
+  assert.strictEqual(model.recess.length,1);
+  assert.deepStrictEqual(model.recess[0],{pts:[[1.3,2.2],[3,2.2],[3,2.8],[1.3,2.8]],h:0.15,cornice:true,profile:{height:80,width:80}});
 });

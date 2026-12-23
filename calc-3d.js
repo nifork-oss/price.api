@@ -51,7 +51,13 @@ function v3OpeningParts(o, len, wallH, levels) {
       { a0: bp.win[0], a1: bp.win[1], y0: wy0, y1: top(dh), kind: 'window' },
     ].filter(p => p.a1 - p.a0 > 0.02);
   }
-  if (o.type === 'door') return [{ a0, a1, y0: 0, y1: top(v.y1 > 0 ? v.y1 : DOOR_H), kind: o.pass ? 'pass' : 'door' }];
+  if (o.type === 'door') {
+    const p = { a0, a1, y0: 0, y1: top(v.y1 > 0 ? v.y1 : DOOR_H), kind: o.pass ? 'pass' : 'door' };
+    const r = o.pass ? Math.min(v3Num(o.archRadius), (a1 - a0) / 2, Math.max(0, p.y1 - 0.1)) : 0;
+    if (r > 0) p.radius = r;
+    if (o.pass && v3Num(o.archTrimMm) > 0) p.trim = Math.min(0.2, v3Num(o.archTrimMm) / 1000);
+    return [p];
+  }
   const h = v.y1 - v.y0 > 0 ? v.y1 - v.y0 : WIN_H;
   const y0 = v.y1 - v.y0 > 0 ? v.y0 : Math.max(0, Math.min(0.8, wallH - WIN_H));
   return [{ a0, a1, y0, y1: o.type === 'window' && Array.isArray(levels?.windowToSlab) &&
@@ -92,6 +98,7 @@ function v3Num(v) { const n = typeof v === 'number' ? v : (typeof mNum === 'func
 function v3RoundRect(x0, y0, x1, y1, r) {
   const out = [], seg = 18;
   r = Math.max(0, Math.min(r, (x1 - x0) / 2, (y1 - y0) / 2));
+  if (!r) return [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
   const corner = (cx, cy, a0) => { for (let k = 0; k <= seg; k++) { const a = a0 + k / seg * Math.PI / 2; out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]); } };
   corner(x1 - r, y0 + r, -Math.PI / 2); corner(x1 - r, y1 - r, 0); corner(x0 + r, y1 - r, Math.PI / 2); corner(x0 + r, y0 + r, Math.PI);
   return out;
@@ -103,9 +110,11 @@ function v3Levels(room) {
   const poly = list => { const p = (Array.isArray(list) ? list : []).map(sh); return p.length >= 3 && p.every(Boolean) ? p : null; };
   const recess = (Array.isArray(c.recess) ? c.recess : []).map(e => {
     const h = Math.min(0.5, v3Num(e && e.h) || 0.05);
-    if (e && Array.isArray(e.rect) && e.rect.length === 4 && e.rect.every(isFinite)) {
-      const [x0, y0, x1, y1] = e.rect.map(Number);
-      return { pts: v3RoundRect(Math.min(x0, x1) + plan.x, Math.min(y0, y1) + plan.y, Math.max(x0, x1) + plan.x, Math.max(y0, y1) + plan.y, v3Num(e.r)), h };
+    const rect = ceilRecessRect(e);
+    if (rect) {
+      const [x0, y0, x1, y1] = rect;
+      const pts = v3RoundRect(x0 + plan.x, y0 + plan.y, x1 + plan.x, y1 + plan.y, v3Num(e.r));
+      return { pts, h, cornice: e.cornice === true, profile: e.corniceMm };
     }
     const p = poly(e && e.pts);
     return p ? { pts: p, h } : null;
@@ -118,30 +127,60 @@ function v3Levels(room) {
     return { a, b, flush: !!e.flush, t: v3Num(line.t) || v3Num(e.t) || 0.2, top: v3Num(e.top) || 2.2, r: v3Num(e.r) };
   }).filter(Boolean);
   const noTrim = (Array.isArray(c.noCornice) ? c.noCornice : []).map(poly).filter(Boolean);
-  return { noTrim, profile: c.corniceMm, up: Math.min(1, v3Num(c.up)), cornice: c.cornice !== false, low: (Array.isArray(c.low) ? c.low : []).map(poly).filter(Boolean), recess, arches };
+  return { noTrim, profile: c.corniceMm, up: Math.min(1, v3Num(c.up)), down: Math.min(1, v3Num(c.down)), cornice: c.cornice !== false, low: (Array.isArray(c.low) ? c.low : []).map(poly).filter(Boolean), recess, arches };
 }
 // Перемычка над аркой: стена от скруглённого верха проёма до потолка
 function v3Arch(parent, ar, ceilY, material) {
   const W = Math.hypot(ar.b[0] - ar.a[0], ar.b[1] - ar.a[1]), top = Math.min(ar.top, ceilY - 0.02);
   if (!(top > 0.5) || ceilY - top < 0.02) return;
-  const r = Math.max(0, Math.min(ar.r, W / 2, top - 0.1)), seg = 24;
-  const sh = new THREE.Shape();
-  sh.moveTo(0, ceilY); sh.lineTo(0, top - r);
-  for (let k = 1; k <= seg; k++) { const t = Math.PI - k / seg * Math.PI / 2; sh.lineTo(r + Math.cos(t) * r, top - r + Math.sin(t) * r); }
-  sh.lineTo(W - r, top);
-  for (let k = 1; k <= seg; k++) { const t = Math.PI / 2 - k / seg * Math.PI / 2; sh.lineTo(W - r + Math.cos(t) * r, top - r + Math.sin(t) * r); }
-  sh.lineTo(W, ceilY); sh.closePath();
-  const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: ar.t, bevelEnabled: false }), material);
-  const ux = (ar.b[0] - ar.a[0]) / W, uz = (ar.b[1] - ar.a[1]) / W;
-  const X = new THREE.Vector3(ux, 0, uz), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3().crossVectors(X, Y);
-  const m4 = new THREE.Matrix4().makeBasis(X, Y, Z);
-  m4.setPosition(ar.a[0] - Z.x * ar.t / 2, 0, ar.a[1] - Z.z * ar.t / 2);
-  mesh.matrixAutoUpdate = false; mesh.matrix.copy(m4);
-  mesh.castShadow = true; mesh.receiveShadow = true;
+  const r = Math.max(0, Math.min(ar.r, W / 2, top - 0.1));
+  const sh = v3ProfilePath([[0,ceilY], ...v3ArchHead(W, top, r), [W,ceilY]]);
+  v3WallProfile(parent, sh, ar.a, ar.b, ar.t, -ar.t / 2, material, false).castShadow = true;
+}
+
+function v3ArchHead(w, top, r) {
+  if (!r) return [[0,top],[w,top]];
+  const points = [];
+  for (const [cx,start] of [[r,Math.PI],[w-r,Math.PI/2]]) {
+    for (let k=0;k<=24;k++) {
+      const t=start-k*Math.PI/48;
+      points.push([cx+Math.cos(t)*r,top-r+Math.sin(t)*r]);
+    }
+  }
+  return points;
+}
+
+function v3ProfilePath(points, Type=THREE.Shape) {
+  const sh=new Type();
+  sh.moveTo(...points[0]); points.slice(1).forEach(p=>sh.lineTo(...p)); sh.closePath();
+  return sh;
+}
+
+function v3WallProfile(parent, shape, a, b, depth, offset, material, decoration=true) {
+  const length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+  const X=new THREE.Vector3((b[0]-a[0])/length,0,(b[1]-a[1])/length);
+  const Y=new THREE.Vector3(0,1,0), Z=new THREE.Vector3().crossVectors(X,Y);
+  const mesh=new THREE.Mesh(new THREE.ExtrudeGeometry(shape,{depth,bevelEnabled:false}),material);
+  mesh.matrixAutoUpdate=false;
+  mesh.matrix.makeBasis(X,Y,Z).setPosition(a[0]+Z.x*offset,0,a[1]+Z.z*offset);
+  mesh.receiveShadow=true;
+  mesh.userData.walkThroughTrim=decoration;
   parent.add(mesh);
+  return mesh;
+}
+
+function v3TrimOffset(sign, depth) { return sign>0 ? WALL/2-0.001 : -WALL/2-depth+0.001; }
+
+function v3OpeningTrim(parent,a,b,w,h,r,trim,sign,material) {
+  if (!(trim>0)) return;
+  const outer=v3ArchHead(w+2*trim,h+trim,r ? r+trim : 0).map(([x,y])=>[x-trim,y]);
+  const inner=v3ArchHead(w,h,r).reverse();
+  const shape=v3ProfilePath([[-trim,0],...outer,[w+trim,0],[w,0],...inner,[0,0]]);
+  const depth=0.012;
+  v3WallProfile(parent,shape,a,b,depth,v3TrimOffset(sign,depth),material);
 }
 // Карниз по краю поля: кандидаты — стены, кромки коробов, края зон ниже; остаются куски, за которыми поле
-function v3Cornice(parent, roomPts, strips, lv, FIELD, mats) {
+function v3Cornice(parent, roomPts, strips, lv, FIELD, mats, inset=WALL/2) {
   const boxes = strips.filter(st => st.type === 'box').map(st => st.poly), niches = strips.filter(st => st.type === 'niche').map(st => st.poly);
   // Лицевые грани перемычек продолжают стену над проёмом.
   const archFeet = (lv.arches || []).map(raw => {
@@ -166,7 +205,7 @@ function v3Cornice(parent, roomPts, strips, lv, FIELD, mats) {
   const sign = flatArea2(roomPts)>0 ? 1 : -1;
   const walls = roomPts.map((p,i) => {
     const a = roomPts[(i+roomPts.length-1)%roomPts.length], b = roomPts[(i+1)%roomPts.length];
-    return add(p,bisector(normal(a,p),normal(p,b)),sign*WALL/2);
+    return add(p,bisector(normal(a,p),normal(p,b)),sign*inset);
   });
   const blocked = [...boxes,...lv.low,...niches,...archFeet,...(lv.noTrim || [])];
   const field = p => inPoly(...p,walls) && !blocked.some(poly => inPoly(...p,poly));
@@ -235,7 +274,9 @@ function v3Cornice(parent, roomPts, strips, lv, FIELD, mats) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.computeVertexNormals();
-  parent.add(new THREE.Mesh(g, mats.cornice));
+  const mesh=new THREE.Mesh(g,mats.cornice);
+  mesh.userData.walkThroughTrim=true;
+  parent.add(mesh);
 }
 // дверное полотно, приоткрытое внутрь комнаты (на 80°) — сквозь проём видно соседнюю комнату
 function addDoorLeaf(parent, a, b, t0, t1, h, inner, material) {
@@ -414,6 +455,64 @@ function v3Frames(parent, pts, m, material) {
   parent.add(mesh);
 }
 
+
+function v3WallTrimParts(m, i, length) {
+  if (typeof molGet !== 'function') return [];
+  const d=molGet(m), parts=[];
+  if (d.plinth.on && molWalls(d.plinth.walls,m).includes(i)) {
+    for (const [x0,x1] of molFreeSpans(length,molPlinthGaps(m,i,length))) {
+      parts.push({x0,x1,y0:0.01,y1:0.085,depth:0.015});
+    }
+  }
+  const layout=molWallLayout(m,i);
+  const covers=d.wall.length && typeof coversCompute === 'function' ? coversCompute(m).pieces : [];
+  for (const line of layout.lines) {
+    const w=(line.mw || 30)/1000;
+    const gaps=covers.filter(p=>p.wall===i && p.bottom<line.y && p.top>line.y)
+      .map(p=>p.span.map(x=>Math.max(0,Math.min(x-line.x0,line.x1-line.x0))));
+    for (const [a,b] of molFreeSpans(line.x1-line.x0,gaps)) {
+      parts.push({x0:line.x0+a,x1:line.x0+b,y0:line.y-w/2,y1:line.y+w/2,depth:0.01});
+    }
+  }
+  for (const f of layout.frames) {
+    for (const p of f.inner ? [f,f.inner] : [f]) {
+      const width=(p.mw || 30)/1000;
+      const border=Math.min(width,(p.x1-p.x0)/3,(p.y1-p.y0)/3);
+      if (border>0.004) parts.push({...p,border,depth:0.01});
+    }
+  }
+  return parts.filter(p=>p.x0>=0 && p.x1<=length+0.005 && p.x1-p.x0>0.005 && p.y1>p.y0);
+}
+
+function v3AddWallTrim(parent,m,i,a,b,length,sign,material) {
+  const rect=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+  for (const p of v3WallTrimParts(m,i,length)) {
+    const {x0,y0,x1,y1,border,depth}=p;
+    const shape=v3ProfilePath(rect(x0,y0,x1,y1));
+    if (border) shape.holes.push(v3ProfilePath(rect(x0+border,y0+border,x1-border,y1-border),THREE.Path));
+    v3WallProfile(parent,shape,a,b,depth,v3TrimOffset(sign,depth),material);
+  }
+}
+
+function v3CeilingTrim(parent,room,field,material) {
+  const m=room?.measure, plan=room?.plan;
+  if (!plan || !m?.molding?.ceil?.length || typeof moldingCompute !== 'function') return;
+  const g=molGeom(m), move=p=>p.pts.map(([x,y])=>[x+plan.x,y+plan.y]);
+  for (const frame of moldingCompute(m).ceil) {
+    for (const [offset,poly] of [[frame.d,frame.poly],[frame.d+frame.ind,frame.inner]]) {
+      if (!poly) continue;
+      const inside=molOffsetPoly(g,offset+0.03);
+      if (!inside) continue;
+      const shape=v3Shape(move(poly));
+      shape.holes.push(v3Path(move(inside)));
+      const mesh=new THREE.Mesh(new THREE.ExtrudeGeometry(shape,{depth:0.012,bevelEnabled:false}),material);
+      mesh.rotation.x=-Math.PI/2; mesh.position.y=field-0.011;
+      mesh.userData.walkThroughTrim=true;
+      parent.add(mesh); roofs.push(mesh);
+    }
+  }
+}
+
 // Выравнивание только в 3D: подгоняем торцы простенков под две грани
 // перемычки. При большем расхождении оставляем исходный контур.
 function v3FlushArches(points, arches) {
@@ -461,6 +560,8 @@ function addRoom(parent, item, source, mats) {
   const m = source && source.measure ? source.measure : { height: item.h, wallHeights: item.wh };
   v3Frames(parent, pts, m, mats.cornice);
   const openings = item.openings || m.openings || [];
+  const trimMeasure = openings === m.openings ? m : {...m,openings};
+  const sign = flatArea2(pts)>0 ? 1 : -1;
   let maxH = 0, minH = Infinity;
   // в какую сторону от стены — комната: туда открываются двери
   const cx = pts.reduce((sum, q) => sum + q[0], 0) / pts.length, cz = pts.reduce((sum, q) => sum + q[1], 0) / pts.length;
@@ -478,18 +579,25 @@ function addRoom(parent, item, source, mats) {
       const s = Math.max(cursor, p.a0), e = Math.min(len, p.a1);
       if (e - s < 0.02) return;
       wallSegment(parent, a, b, cursor, s, 0, H, WALL, mats.wall, v3WallJoins(pts, i));
-      wallSegment(parent, a, b, s, e, p.y1, H, WALL, mats.wall, v3WallJoins(pts, i));
+      if (p.radius || p.trim) {
+        const point=t=>[a[0]+(b[0]-a[0])*t/len,a[1]+(b[1]-a[1])*t/len];
+        const from=point(s), to=point(e);
+        if (p.radius) v3Arch(parent,{a:from,b:to,r:p.radius,t:WALL,top:p.y1},H,mats.wall);
+        else wallSegment(parent,a,b,s,e,p.y1,H,WALL,mats.wall);
+        v3OpeningTrim(parent,from,to,e-s,p.y1,p.radius||0,p.trim,sign,mats.trim);
+      } else wallSegment(parent, a, b, s, e, p.y1, H, WALL, mats.wall, v3WallJoins(pts, i));
       if (p.y0 > 0) wallSegment(parent, a, b, s, e, 0, p.y0, WALL, mats.wall, v3WallJoins(pts, i));
       if (p.kind === 'window') wallSegment(parent, a, b, s, e, p.y0, p.y1, 0.03, mats.glass);
       else if (p.kind === 'door') addDoorLeaf(parent, a, b, s + 0.03, e - 0.03, p.y1 - 0.02, [cx, cz], mats.door);
       cursor = e;
     });
     wallSegment(parent, a, b, cursor, len, 0, H, WALL, mats.wall, v3WallJoins(pts, i));
+    v3AddWallTrim(parent,trimMeasure,i,a,b,len,sign,mats.trim);
   }
   // потолок: виден снизу, изнутри; сверху (в обзоре) прозрачен и тени не даёт
   const CH = Number.isFinite(minH) ? minH : 2.7;
   const strips = v3CeilStrips(source);
-  const up = lv ? lv.up : 0, FIELD = CH + up;
+  const up = lv ? lv.up : 0, FIELD = CH + up - (lv?.down || 0);
   // поле выше стен: стены под ним — до поля (полосы и зоны ниже их закрывают)
   if (up > 0) for (let i = 0; i < pts.length; i++) {
     const a = pts[i], b = pts[(i + 1) % pts.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -510,10 +618,14 @@ function addRoom(parent, item, source, mats) {
       if (material === mats.recess) roofs.push(mesh);
     };
     if (up > 0) lv.low.forEach(poly => solid(poly, CH, up, mats.ceilBox));       // зоны ниже поля (прихожая)
-    lv.recess.forEach(r => solid(r.pts, FIELD, r.h, mats.recess));             // углубление (овал) — видно изнутри
+    lv.recess.forEach(r => {
+      solid(r.pts, FIELD, r.h, mats.recess);
+      if (r.cornice) v3Cornice(parent,r.pts,[],{profile:r.profile,low:[]},FIELD+r.h,mats,0);
+    });
     if (up > 0 && lv.cornice) v3Cornice(parent, pts, strips, lv, FIELD, mats);
     lv.arches.forEach(ar => v3Arch(parent, v3FitArch(ar, pts), FIELD, mats.wall));
   }
+  v3CeilingTrim(parent,source,FIELD,mats.trim);
   // подпись над комнатой: название и площадь
   const p = flatLabelPoint(pts);
   const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 128;
@@ -551,7 +663,7 @@ function buildScene() {
   sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); sun.shadow.bias = -0.00035; sun.shadow.normalBias = 0.018;
   scene.add(sun, sun.target);
   const mats = {
-    floor: mat(0xd9cbb0), wall: mat(0xf2efe8), door: mat(0x9a6b45),
+    floor: mat(0xd9cbb0), wall: mat(0xf2efe8), door: mat(0x9a6b45), trim: mat(0xf9f4e9),
     // потолок освещён снизу слабо — подсвечиваем его сам, чтобы не был серым
     ceil: new THREE.MeshStandardMaterial({ color: 0xfbfbfa, emissive: 0x171715, roughness: 1, side: THREE.BackSide }),
     nicheTop: new THREE.MeshStandardMaterial({ color: 0xcfcac1, roughness: 1, side: THREE.BackSide }),
@@ -649,7 +761,7 @@ function walkTo(clientX, clientY) {
   const r = renderer.domElement.getBoundingClientRect();
   const ray = raycaster();
   ray.setFromCamera(new THREE.Vector2((clientX - r.left) / r.width * 2 - 1, -(clientY - r.top) / r.height * 2 + 1), camera);
-  const hit = ray.intersectObjects(scene.children, true).find(h => h.object.isMesh && h.object.visible);
+  const hit = ray.intersectObjects(scene.children, true).find(h => h.object.isMesh && h.object.visible && !h.object.userData.walkThroughTrim);
   if (!hit || floors.indexOf(hit.object) < 0) return;
   const from = camera.position.clone();
   const dir = new THREE.Vector3(hit.point.x - from.x, 0, hit.point.z - from.z);
@@ -785,6 +897,7 @@ function install() {
     else if (e.code === 'ArrowRight') { yaw -= 0.08; placeEye(); }
   });
 }
+window.v3WallTrimParts = v3WallTrimParts;
 window.v3OpeningParts = v3OpeningParts;   // для проверок
 window.v3CeilStrips = v3CeilStrips;
 window.v3Levels = v3Levels;

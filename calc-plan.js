@@ -322,6 +322,19 @@ if (!pp) return;
 s += `<path d="M${pp.pts.map(([x, y]) => `${X(x)} ${Y(y)}`).join('L')}Z" fill="none" stroke="#5b2d86" stroke-width="${j ? 0.25 : 0.35}" stroke-dasharray="1.6 0.8"/>`;
 }));
 }
+// Кессоны потолка и их внутренние карнизы.
+if (mode === 'ceiling' && Array.isArray(m.ceil3d?.recess)) {
+m.ceil3d.recess.forEach((entry, i) => {
+const bounds = ceilRecessRect(entry);
+if (!bounds) return;
+const [x0,y0,x1,y1]=bounds, w=X(x1)-X(x0), h=Y(y1)-Y(y0);
+const rx=Math.max(0,Math.min(mNum(entry.r), (x1-x0)/2, (y1-y0)/2));
+s += `<rect x="${X(x0)}" y="${Y(y0)}" width="${w}" height="${h}" rx="${X(x0+rx)-X(x0)}" fill="#e3ecf8" stroke="#334155" stroke-width="0.35"/>`;
+const strip=Math.min(mNum(entry.corniceMm?.width)/1000 || 0.08,(x1-x0)/3,(y1-y0)/3);
+if (entry.cornice) s += `<rect x="${X(x0+strip)}" y="${Y(y0+strip)}" width="${X(x1-strip)-X(x0+strip)}" height="${Y(y1-strip)-Y(y0+strip)}" rx="${X(x0+Math.max(0,rx-strip))-X(x0)}" fill="none" stroke="#5b2d86" stroke-width="0.45"/>`;
+s += T(X((x0+x1)/2),Y((y0+y1)/2),`Кессон ${i+1}`,2.5,700);
+});
+}
 // ниши и короба потолка: полоса вдоль стен и штриховая кромка (элемент выше секущей плоскости)
 ceilEls.forEach(e => {
 const isBox = e.type === 'box';
