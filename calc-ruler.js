@@ -58,6 +58,7 @@ rlWallDraft = null;
 rulerTarget = null;
 rlEditBase = null;
 Object.assign(measure, JSON.parse(snap));
+if (typeof rulerBatchAfterHistory === 'function') rulerBatchAfterHistory();
 if (!measure.shape) delete measure.shape;
 document.getElementById('measurePanel').classList.remove('ruler-open');
 saveMeasureDraft();
@@ -67,6 +68,7 @@ showAddToast(message);
 function rulerUndoLast() { rulerHistoryStep(rulerUndo, rulerRedo, 'Отменено'); }
 function rulerRedoLast() { rulerHistoryStep(rulerRedo, rulerUndo, 'Возвращено'); }
 function rulerResetHistory() {
+if (typeof rulerBatchReset === 'function') rulerBatchReset();
 rlWallDraft = null; rulerTarget = null; rulerUndo = []; rulerRedo = []; rulerPick = null; rlEditBase = null;
 const panel = document.getElementById('measurePanel');
 if (panel) panel.classList.remove('ruler-open');
@@ -908,6 +910,7 @@ return `Стена ${i + 1}`;
 }
 
 function rulerSectionHtml() {
+if (typeof rulerBatchActive === 'function' && rulerBatchActive()) return rulerBatchHtml();
 const m = measure;
 const shape = rlShape(m);
 const chips = shape === 'rect'
@@ -931,6 +934,7 @@ ${shape && rlView === 'elev' ? `<div class="rl-elev-nav">
 <button type="button" onclick="rulerElevStep(1)" aria-label="Следующая стена">›</button>
 </div>` : ''}
 ${rulerHistoryHtml()}
+${typeof rulerBatchAvailable === "function" && rulerBatchAvailable() ? '<button type="button" class="rl-batch-entry rl-tool" onclick="rulerBatchOpen()">📏 Сначала форма, потом замеры IR40</button>' : ""}
 <div class="rl-sketch${rlFull && rlView === 'plan' ? ' full' : ''}" id="rlSketch"></div>
 <div class="rl-focus" id="rlFocusSlot" style="display:none"></div>
 ${shape && rlView === 'elev' ? '<div class="rl-elev-sum" id="rlElevSum"></div><button type="button" class="mp-link-btn" onclick="openElevPrintForMeasure()">Печать развёрток со всеми размерами (PDF) →</button><div class="rl-ophint">Коснитесь длины, высоты, окна или двери — откроется клавиатура. Окно: ширина → высота → подоконник → отступ.</div>' : ''}
