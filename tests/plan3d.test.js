@@ -109,3 +109,14 @@ test('потолочный кессон сохраняет глубину и р�
   assert.strictEqual(model.recess.length,1);
   assert.deepStrictEqual(model.recess[0],{pts:[[1.3,2.2],[3,2.2],[3,2.8],[1.3,2.8]],h:0.15,cornice:true,profile:{height:80,width:80}});
 });
+
+test('граница цвета берёт высоту молдинга только на его стенах', () => {
+  const run = setup();
+  const room = '{height:"3",walls:["4","3","4","3"],shape:"rect",molding:{wall:[{type:"line",walls:[0],y:"0,4"}]},finish3d:{wall:{kind:"decor",color:"#dfc8b3"},lower:{kind:"decor",color:"#ae9380"}}}';
+  assert.deepStrictEqual(run('v3WallFinish('+room+',0)'),{
+    wall:{kind:'decor',color:'#dfc8b3'},lower:{kind:'decor',color:'#ae9380'},split:0.4,
+  });
+  assert.deepStrictEqual(run('v3WallFinish('+room+',1)'),{
+    wall:{kind:'decor',color:'#dfc8b3'},lower:null,split:0,
+  });
+});
