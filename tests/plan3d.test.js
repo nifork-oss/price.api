@@ -147,3 +147,14 @@ test('напольные текстуры бесшовны по осям и ра
   assert.notDeepStrictEqual(run('V3Texture.sample("checker",0.125,0.125)'),run('V3Texture.sample("checker",0.375,0.125)'));
   assert.notDeepStrictEqual(run('V3Texture.sample("darkMarble",0.3,0.7)'),run('V3Texture.sample("paleMarble",0.3,0.7)'));
 });
+
+test('фигурная перегородка имеет собственные координаты, без задней стены ниши', () => {
+  const run=setup();
+  const result=run('v3GklScreens({plan:{x:6.845,y:0},measure:{wall3dScreens:[{a:[0.935,0.518],b:[0.935,2.118],x:0.08,width:1.44,bottom:0.83,shoulder:2.43,neck:1.02,top:2.77,radius:0.21,depth:0.14}]}},3.375)');
+  assert.equal(result.length,1);
+  assert.deepStrictEqual(result[0].a.map(r),[7.78,0.518]);
+  assert.deepStrictEqual(result[0].b.map(r),[7.78,2.118]);
+  assert.equal(r(result[0].length),1.6);
+  assert.equal(result[0].depth,0.14);
+  assert.deepStrictEqual(result[0].points[0],[0.08,0.83]);
+});

@@ -8,8 +8,12 @@ const V3Texture = (() => {
   const gray = v => [v,v,v];
   const hash = (x,y) => frac(sin(x*127.1+y*311.7)*43758.5453);
   const grout = (x,y,w) => Math.min(x,y,1-x,1-y)<w;
+  // Поры и мелкие прожилки непрерывны на стыках повторов.
+  const pores=(u,v)=>0.58*sin(tau*(79*u+67*v))+0.42*cos(tau*(61*u-91*v));
   const grain = (u,v) => sin(tau*(24*v+0.12*sin(tau*2*u)+0.06*cos(tau*5*u))) +
-    0.43*cos(tau*(49*v+0.18*sin(tau*3*u)));
+    0.43*cos(tau*(49*v+0.18*sin(tau*3*u)))+
+    0.22*sin(tau*(107*v+0.28*sin(tau*4*u)));
+
   const cloud = (u,v) => sin(tau*3*u+sin(tau*4*v))*cos(tau*3*v) +
     0.43*cos(tau*11*v+sin(tau*7*u))*sin(tau*8*u) +
     0.19*sin(tau*(29*v-23*u));
@@ -17,7 +21,8 @@ const V3Texture = (() => {
     const x=u*4,y=v*4,i=Math.floor(x),j=Math.floor(y);
     if(grout(frac(x),frac(y),0.018)) return [121,107,91];
     const colors=(i+j)%2 ? [66,55,47] : [220,193,158];
-    return shade(colors,1+0.025*cloud(u,v)+0.08*(hash(i,j)-0.5));
+    const edge=Math.min(frac(x),frac(y),1-frac(x),1-frac(y));
+    return shade(colors,1+0.025*cloud(u,v)+0.08*(hash(i,j)-0.5)+0.018*pores(u,v)-0.09*Math.max(0,1-edge/0.055));
   };
   const oak = (u,v,chevron) => {
     // Ёлка: соседние половины повторяющегося раппорта зеркальны.
@@ -30,9 +35,11 @@ const V3Texture = (() => {
     return shade(chevron ? [172,125,83] : [170,119,76],tone+0.056*grain(long,f)+0.033*cloud(u,v));
   };
   const marble = (u,v,dark) => {
-    const wave=sin(tau*(2*u+v)+1.4*cloud(u,v));
-    const vein=Math.pow(1-Math.abs(wave),dark ? 16 : 10);
-    const base=shade(dark ? [49,59,39] : [225,207,181],1+0.13*cloud(u,v));
+    const drift=cloud(u,v);
+    const wave=sin(tau*(2*u+v)+1.4*drift);
+    const branch=Math.pow(1-Math.abs(sin(tau*(3*u+2*v)+2.5*drift)),23);
+    const vein=Math.min(1,Math.pow(1-Math.abs(wave),dark ? 16 : 10)+0.34*branch);
+    const base=shade(dark ? [49,59,39] : [225,207,181],1+0.13*drift+0.015*pores(u,v));
     const line=dark ? [190,182,117] : [172,124,80];
     if(grout(u,v,0.004)) return dark ? [60,62,47] : [185,168,145];
     return mix(base,line,vein*(dark ? 0.72 : 0.56));
@@ -63,15 +70,15 @@ const V3Texture = (() => {
   const patterns = {
     checker:[0.58,0.58,checker], oak:[2.4,0.96,(u,v)=>oak(u,v,false)],
     chevron:[0.58,0.82,(u,v)=>oak(u,v,true)],
-    carpet:[0.37,0.37,(u,v)=>shade([137,37,48],0.82+0.34*hash(Math.floor(u*128),Math.floor(v*128))+0.04*cloud(u,v))],
+    carpet:[0.37,0.37,(u,v)=>shade([137,37,48],0.82+0.34*hash(Math.floor(u*240),Math.floor(v*240))+0.04*cloud(u,v)+0.045*pores(u,v))],
     darkMarble:[1.2,0.6,(u,v)=>marble(u,v,true)], paleMarble:[1.2,0.6,(u,v)=>marble(u,v,false)],
     terrazzo:[0.38,0.38,(u,v)=>{
       const x=u*36,y=v*36,i=Math.floor(x),j=Math.floor(y),n=hash(i,j);
       const r=0.17+0.35*hash(i+3,j);
       return Math.hypot(frac(x)-0.52,frac(y)-0.52)<r ? shade(n>0.57 ? [68,63,58] : [172,152,132],0.91+0.19*n) : shade([213,205,192],0.91+0.13*n);
     }],
-    suede:[2,2,(u,v)=>gray(241+6*cloud(u,v)+2*sin(tau*(51*u+37*v)))],
-    microcement:[1.8,1.8,(u,v)=>gray(239+8*cloud(u,v)+3*camber(u,v))],
+    suede:[2,2,(u,v)=>gray(241+6*cloud(u,v)+2*sin(tau*(51*u+37*v))+2.6*pores(u,v))],
+    microcement:[1.8,1.8,(u,v)=>gray(239+8*cloud(u,v)+3*camber(u,v)+2.2*pores(u,v))],
     linen:[0.34,0.75,(u,v)=>gray(241+6*cos(tau*22*u)+3*cos(tau*53*u)*cos(tau*4*v)+1.8*cloud(u,v))],
     floral:[0.8,0.92,floral],
     glaze:[0.48,0.44,glaze],
@@ -80,7 +87,7 @@ const V3Texture = (() => {
   const has = key => Object.hasOwn(patterns,key);
   const sample = (key,u,v) => patterns[key][2](frac(u),frac(v));
   function map(THREE,key) {
-    const [w,h]=patterns[key],size=128, data=new Uint8Array(size*size*4);
+    const [w,h]=patterns[key],size=256, data=new Uint8Array(size*size*4);
     for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
       const offset=4*(y*size+x);
       data.set([...sample(key,(x+0.5)/size,(y+0.5)/size).map(c=>Math.round(clamp(c,0,255))),255],offset);
