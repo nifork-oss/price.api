@@ -357,7 +357,7 @@ function v3OpeningTrim(parent,a,b,w,h,r,trim,sign,material) {
   v3WallProfile(parent,shape,a,b,depth,v3TrimOffset(sign,depth),material);
 }
 // Карниз по краю поля: кандидаты — стены, кромки коробов, края зон ниже; остаются куски, за которыми поле
-function v3Cornice(parent, roomPts, strips, lv, FIELD, mats, inset=WALL/2) {
+function v3Cornice(parent, roomPts, strips, lv, FIELD, mats, inset=WALL/2, fasciaHeight=0) {
   const boxes = strips.filter(st => st.type === 'box').map(st => st.poly), niches = strips.filter(st => st.type === 'niche').map(st => st.poly);
   // Лицевые грани перемычек продолжают стену над проёмом.
   const archFeet = (lv.arches || []).map(raw => {
@@ -426,7 +426,7 @@ function v3Cornice(parent, roomPts, strips, lv, FIELD, mats, inset=WALL/2) {
     }
   }
   // Оба участка получают общий запил, включая переходы стена–короб и углы низких зон.
-  const h = Math.min(0.5,v3Num(lv.profile?.height)/1000 || 0.17);
+  const h = Math.max(fasciaHeight,Math.min(0.5,v3Num(lv.profile?.height)/1000 || 0.17));
   const w = Math.min(0.5,v3Num(lv.profile?.width)/1000 || 0.15);
   const pos = [];
   for (const {ends,ids,inward} of segments.values()) {
@@ -638,7 +638,7 @@ function v3WallTrimParts(m, i, length) {
   const d=molGet(m), parts=[];
   if (d.plinth.on && molWalls(d.plinth.walls,m).includes(i)) {
     for (const [x0,x1] of molFreeSpans(length,molPlinthGaps(m,i,length))) {
-      parts.push({x0,x1,y0:0.01,y1:0.085,depth:0.015});
+      parts.push({x0,x1,y0:0.01,y1:0.085,depth:0.015,plinth:true});
     }
   }
   const layout=molWallLayout(m,i);
@@ -661,13 +661,29 @@ function v3WallTrimParts(m, i, length) {
   return parts.filter(p=>p.x0>=0 && p.x1<=length+0.005 && p.x1-p.x0>0.005 && p.y1>p.y0);
 }
 
-function v3AddWallTrim(parent,m,i,a,b,length,sign,material) {
+function v3AddWallTrim(parent,pts,runs,lengths,i,sign,material) {
+  const count=pts.length, prev=(i+count-1)%count, next=(i+1)%count;
+  const [startCut,endCut]=v3WallJoins(pts,i);
+  const atStart=p=>p.plinth && p.x0<1e-5;
+  const atEnd=(p,wall)=>p.plinth && Math.abs(p.x1-lengths[wall])<1e-5;
+  const joinStart=runs[prev].some(p=>atEnd(p,prev));
+  const joinEnd=runs[next].some(atStart);
   const rect=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
-  for (const p of v3WallTrimParts(m,i,length)) {
+  for (const p of runs[i]) {
     const {x0,y0,x1,y1,border,depth}=p;
     const shape=v3ProfilePath(rect(x0,y0,x1,y1));
     if (border) shape.holes.push(v3ProfilePath(rect(x0+border,y0+border,x1-border,y1-border),THREE.Path));
-    v3WallProfile(parent,shape,a,b,depth,v3TrimOffset(sign,depth),material);
+    const offset=v3TrimOffset(sign,depth);
+    const mesh=v3WallProfile(parent,shape,pts[i],pts[next],depth,offset,material);
+    const start=joinStart && atStart(p) ? -startCut : 0;
+    const end=joinEnd && atEnd(p,i) ? endCut : 0;
+    if (!start && !end) continue;
+    const pos=mesh.geometry.attributes.position;
+    for (let j=0;j<pos.count;j++) {
+      const x=pos.getX(j), cut=Math.abs(x-x0)<1e-5 ? start : end;
+      pos.setX(j,x+cut*(offset+pos.getZ(j)));
+    }
+    mesh.geometry.computeVertexNormals();
   }
 }
 
@@ -739,6 +755,8 @@ function addRoom(parent, item, source, mats) {
   const openings = item.openings || m.openings || [];
   const trimMeasure = openings === m.openings ? m : {...m,openings};
   const sign = flatArea2(pts)>0 ? 1 : -1;
+  const wallLengths=pts.map((a,i)=>Math.hypot(pts[(i+1)%pts.length][0]-a[0],pts[(i+1)%pts.length][1]-a[1]));
+  const trimRuns=wallLengths.map((len,i)=>len>=0.03 ? v3WallTrimParts(trimMeasure,i,len) : []);
   let maxH = 0, minH = Infinity;
   // в какую сторону от стены — комната: туда открываются двери
   const cx = pts.reduce((sum, q) => sum + q[0], 0) / pts.length, cz = pts.reduce((sum, q) => sum + q[1], 0) / pts.length;
@@ -786,7 +804,7 @@ function addRoom(parent, item, source, mats) {
       cursor = e;
     });
     wallAt(cursor,len,0,H);
-    v3AddWallTrim(parent,trimMeasure,i,a,b,len,sign,mats.trim);
+    v3AddWallTrim(parent,pts,trimRuns,wallLengths,i,sign,mats.trim);
     v3WallExtras(parent,trimMeasure,i,a,b,len,H,sign,wall,mats);
   }
   // потолок: виден снизу, изнутри; сверху (в обзоре) прозрачен и тени не даёт
@@ -815,9 +833,12 @@ function addRoom(parent, item, source, mats) {
     if (up > 0) lv.low.forEach(poly => solid(poly, CH, up, mats.ceilBox));       // зоны ниже поля (прихожая)
     lv.recess.forEach(r => {
       solid(r.pts, FIELD, r.h, mats.recess);
-      if (r.cornice) v3Cornice(parent,r.pts,[],{profile:r.profile,low:[]},FIELD+r.h,mats,0);
+      if (r.cornice) v3Cornice(parent,r.pts,[],{profile:r.profile,low:[]},FIELD+r.h,mats,0,r.h);
     });
-    if (up > 0 && lv.cornice) v3Cornice(parent, pts, strips, lv, FIELD, mats);
+    if (up > 0 && lv.cornice) {
+      const fasciaHeight=lv.low.length || strips.some(st=>st.type==='box') ? FIELD-CH : 0;
+      v3Cornice(parent,pts,strips,lv,FIELD,mats,WALL/2,fasciaHeight);
+    }
     lv.arches.forEach(ar => v3Arch(parent, v3FitArch(ar, pts), FIELD, mats.wall));
   }
   v3CeilingTrim(parent,source,FIELD,mats.trim);
