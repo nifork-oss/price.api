@@ -1039,7 +1039,18 @@ function topView() {
   camera.position.set(t.x, Math.max(6, camera.position.distanceTo(t) * 1.1), t.z + 0.001);
   controls.update(); dirty = true;
 }
+// На мобильном при увеличении видимая область может смещаться внутри страницы.
+function fit3DViewport() {
+  const view=window.visualViewport;
+  if (!host || !view || view.width<=0 || view.height<=0) return;
+  Object.assign(host.style,{
+    inset:'auto', top:view.offsetTop+'px', left:view.offsetLeft+'px',
+    width:view.width+'px', height:view.height+'px',
+  });
+}
 function close3D() {
+  window.visualViewport?.removeEventListener('resize',fit3DViewport);
+  window.visualViewport?.removeEventListener('scroll',fit3DViewport);
   if (frame) cancelAnimationFrame(frame);
   frame = null;
   if (resizeObserver) resizeObserver.disconnect();
@@ -1070,6 +1081,9 @@ async function open3D(model) {
   host = document.createElement('div'); host.id = 'interactive3DPanel';
   host.innerHTML = '<div class="v3-head"><b>3D · ' + escapeHtml(model.name || 'Объект') + '</b><div><button type="button" data-view="inside">Внутри</button><button type="button" data-view="top">Сверху</button><button type="button" data-view="reset">Обзор</button><button type="button" data-close aria-label="Закрыть">✕</button></div></div><div class="v3-stage"></div><div class="v3-hint">Повернуть — одним пальцем · Приблизить — двумя пальцами · Сдвинуть — двумя пальцами</div>';
   document.body.appendChild(host); document.body.classList.add('measure-open');
+  fit3DViewport();
+  window.visualViewport?.addEventListener('resize',fit3DViewport);
+  window.visualViewport?.addEventListener('scroll',fit3DViewport);
   const stage = host.querySelector('.v3-stage');
   renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -1162,8 +1176,8 @@ window.close3D = close3D;
 if (!document.head) return;   // проверки в Node — без страницы
 const style = document.createElement('style');
 style.textContent = `
-#interactive3DPanel{color:#202833;position:fixed;inset:0;z-index:10020;background:#f4f6f8;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
-#interactive3DPanel .v3-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#fff;border-bottom:1px solid #dfe3e8;min-height:54px}
+#interactive3DPanel{color:#202833;position:fixed;inset:0;z-index:10020;background:#f4f6f8;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#interactive3DPanel .v3-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#fff;border-bottom:1px solid #dfe3e8;min-height:54px}
 #interactive3DPanel .v3-head b{font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #interactive3DPanel .v3-head div{display:flex;gap:5px;flex-shrink:0}
 #interactive3DPanel button{border:1px solid #cfd5dd;background:#fff;color:#1d2733;border-radius:8px;padding:8px 10px;font-size:12px;font-weight:600;font-family:inherit;min-height:36px;cursor:pointer}
@@ -1173,12 +1187,12 @@ style.textContent = `
 #interactive3DPanel .v3-finish-decor::before{background:repeating-linear-gradient(145deg,#c7a687 0 3px,#b99778 3px 4px)}
 #interactive3DPanel .v3-finish-wallpaper::before{background:repeating-linear-gradient(90deg,#e4cabb 0 3px,#c7a897 3px 4px)}
 #interactive3DPanel .v3-finish-tile::before{background:repeating-linear-gradient(45deg,#607360 0 3px,#a8986f 3px 4px)}
-#interactive3DPanel .v3-stage{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:none}
-#interactive3DPanel canvas{display:block;width:100%;height:100%;outline:none}
+#interactive3DPanel .v3-stage{flex:1 1 0;min-height:0;position:relative;overflow:hidden;touch-action:none}
+#interactive3DPanel canvas{position:absolute;inset:0;display:block;width:100%;height:100%;outline:none}
 #interactive3DPanel .v3-hint{background:#fff;border-top:1px solid #dfe3e8;padding:9px 12px;color:#5d6878;font-size:12px;line-height:1.4}
 #interactive3DPanel button.on{background:#1d2733;color:#fff;border-color:#1d2733}
 #open3DPlanBtn{background:#1d2733;color:#fff;border-color:#1d2733}
-@media(max-width:480px){#interactive3DPanel .v3-head{flex-wrap:wrap}#interactive3DPanel .v3-head b{width:100%}#interactive3DPanel .v3-head div{width:100%}#interactive3DPanel .v3-head button{flex:1}}
+@media(max-width:480px){#interactive3DPanel .v3-head{flex-wrap:wrap}#interactive3DPanel .v3-head b{width:100%}#interactive3DPanel .v3-head div{width:100%}#interactive3DPanel .v3-head button{flex:1;min-width:0;padding-inline:4px;overflow-wrap:anywhere}}
 `;
 document.head.appendChild(style);
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install); else install();
