@@ -76,10 +76,26 @@ document.getElementById('invoiceNote').addEventListener('input', updateInvoiceIn
 document.addEventListener('visibilitychange', async () => {
 if (document.visibilityState === 'visible' && authToken && currentUser) {
 // тихое обновление: то, что мастер вводил (фокус, цифры, «Где», раскрытая категория), не сбрасываем
-await loadCloudData({ keepForm: true });
+await refreshOnReturn();
 }
 });
 });
+
+// Вернулись в кабинет: берём свежие данные и, если счета или объекты изменились в другом месте
+// (другой телефон, коннектор), перерисовываем экран — иначе в истории остаются старые суммы.
+async function refreshOnReturn() {
+const shown = () => JSON.stringify([cloudData && cloudData.history, cloudData && cloudData.objects]);
+const before = shown();
+await loadCloudData({ keepForm: true });
+if (shown() === before) return;
+// в карточке объекта что-то печатают — не сбиваем, обновим при следующем возврате
+const el = document.activeElement;
+const typing = el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.closest('#objectDetailView');
+const y = window.scrollY;
+if (typing) { if (!isCurrentClient()) renderHistory(); return; }
+refreshViewsAfterReload();
+window.scrollTo(0, y);
+}
 
 // Перерисовывает открытые вкладки после повторной загрузки данных.
 function refreshViewsAfterReload() {
