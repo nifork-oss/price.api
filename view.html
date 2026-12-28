@@ -253,9 +253,20 @@ h1 { font-weight: 700; letter-spacing: -0.025em; }
 .vp-form h2 { margin: 0 0 4px; font-size: 19px; }
 .vp-form p { margin: 0 0 12px; font-size: 13.5px; color: var(--s-ink2); }
 .vp-form label { display: block; margin-bottom: 10px; font-size: 13.5px; font-weight: 600; }
-.vp-form input:not([type=checkbox]) { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 11px 10px; border: 1px solid #aeb5be; border-radius: 6px; font-family: inherit; font-size: 16px; }
+.vp-form input:not([type=checkbox]):not([type=radio]) { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 11px 10px; border: 1px solid #aeb5be; border-radius: 6px; font-family: inherit; font-size: 16px; }
 .vp-form .vp-check { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0; }
-.vp-check input { width: 20px; height: 20px; accent-color: var(--s-ink); }
+.vp-check input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--s-ink); }
+#vpDialog [hidden] { display: none !important; }
+.vp-form input.vp-bad { border: 2px solid var(--s-due) !important; }
+.vp-form h3 { margin: 16px 0 2px; font-size: 16px; }
+.vp-more { margin: 8px 0 12px; border-top: 1px solid var(--s-line); border-bottom: 1px solid var(--s-line); }
+.vp-more summary { padding: 13px 0; font-size: 15px; font-weight: 600; cursor: pointer; }
+.vp-warn { margin-bottom: 12px; padding: 10px 12px; border-radius: 6px; background: var(--tape-l); font-size: 13.5px; line-height: 1.4; }
+.vp-item { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; margin: 0; padding: 10px 0 2px; border: none; border-top: 1px solid var(--s-line); min-width: 0; }
+.vp-item legend { float: left; grid-column: 1 / -1; width: 100%; padding: 0 0 6px; font-size: 14px; font-weight: 600; }
+.vp-item label { font-weight: 400; color: var(--s-ink2); min-width: 0; }
+#vpReset { width: 100%; margin: 4px 0 14px; }
+#vpSum { font-size: 14px; line-height: 1.45; } #vpSum b { font-size: 17px; }
 #vpMsg { font-size: 13.5px; }
 .footer-link { color: var(--s-ink3); }
 /* вкладки связанных документов: работы ↔ материалы */
@@ -282,7 +293,7 @@ h1 { font-weight: 700; letter-spacing: -0.025em; }
 <script src="calc-flat.js?v=7cb1bfce"></script>
 <script src="calc-3d-textures.js?v=20261223-decor"></script>
 <script src="calc-3d.js?v=20261224-mobile-toolbar"></script>
-<script src="view-pdf.js?v=16a88f4d"></script>
+<script src="view-pdf.js?v=8daee3d5"></script>
 <script>
 // Сервер: на moysite.duckdns.org — через nginx этого же VPS (/price-api/ →
 // price-api.nifork.workers.dev, у части провайдеров workers.dev заблокирован),

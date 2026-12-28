@@ -1,6 +1,8 @@
 // PDF прямо на странице счёта (view.html): «Скачать PDF» и «Поделиться».
 // PDF могут переслать дальше, поэтому имена из счёта сами в него не попадают: «От кого» и «Кому»
 // человек вписывает перед скачиванием, пустые строки не печатаются. Оплаты и ссылка на счёт тоже не печатаются.
+// Прораб может добавить свой процент и поменять цены и объёмы — только в PDF. На сервер ничего не уходит,
+// правки помнит этот браузер (localStorage, vpdf:<id счёта>).
 const VP_LIBS = [
   ['html2canvas', 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js'],
   ['jspdf', 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'],
@@ -25,6 +27,39 @@ function vpLoadLib([name, src]) {
 const vpNum = (n, d = 3) => Number(n || 0).toLocaleString('ru-RU', { maximumFractionDigits: d });
 const vpRub = n => vpNum(n, 2) + ' ₽';
 
+const vpR2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+// «96,97» и «1 200» — тоже числа; пусто, минус или буквы — null
+function vpParse(v) {
+  const t = String(v ?? '').replace(/[\s\u00a0\u202f]/g, '').replace(',', '.');
+  return /^(\d+\.?\d*|\.\d+)$/.test(t) && Number(t) <= 1e9 ? Number(t) : null;
+}
+
+// Строки и итоги для PDF. opt.items — {номер позиции: {qty, price}}, opt.pct — процент прораба,
+// opt.show — показать его отдельной строкой (иначе он уже в ценах и в PDF не виден).
+function vpCalc(rec, opt) {
+  const edits = opt.items || {}, pct = Math.max(0, Number(opt.pct) || 0);
+  const inPrice = pct > 0 && !opt.show;
+  const rows = [];
+  let sub = 0;
+  (rec.items || []).forEach((i, idx) => {
+    if (i.name === '3D-модель квартиры' && Number(i.price) === 0) return;
+    const e = edits[idx] || {}, was = Number(i.qty) || 0;
+    const qty = e.qty ?? was, base = e.price ?? (Number(i.price) || 0);
+    if (qty === 0 && was !== 0) return;               // объём 0 — работу убрали из PDF
+    const price = inPrice ? vpR2(base * (1 + pct / 100)) : base;
+    const sum = vpR2(qty * price);
+    sub += qty * price;                               // округляем один раз, как в счёте
+    let place = roomsLine(i) || i.location || '';
+    if (qty !== was && /\d/.test(place)) place = '';   // метры по комнатам уже не сходятся с новым объёмом
+    rows.push({ name: i.name, unit: i.unit || '', qty, price, sum, place });
+  });
+  sub = vpR2(sub);
+  const d = rec.discount, val = d ? Number(d.value) || 0 : 0;
+  const off = d ? Math.min(sub, vpR2(d.kind === 'pct' ? sub * val / 100 : val)) : 0;
+  const extra = pct > 0 && opt.show ? vpR2((sub - off) * pct / 100) : 0;
+  return { rows, sub, off, extra, total: vpR2(sub - off + extra) };
+}
+
 // Содержимое PDF. data-b — здесь можно закончить лист: строки таблицы не режутся пополам.
 function vpDocHtml(rec, opt) {
   const estimate = rec.docType === 'estimate';
@@ -32,19 +67,15 @@ function vpDocHtml(rec, opt) {
   const meta = [['Дата', String(rec.date || '').split(',')[0]], ['От кого', opt.from], ['Кому', opt.to], ['Объект', opt.place]]
     .filter(([, v]) => clean(v)).map(([k, v]) => `<p data-b style="margin:0;padding:3px 0;"><b>${k}:</b> ${escapeHtml(clean(v))}</p>`).join('');
   const cell = 'border:1px solid #cfd5dd;padding:8px;';
-  let sub = 0;
-  const rows = (rec.items || []).filter(i => !(i.name === '3D-модель квартиры' && Number(i.price) === 0)).map(i => {
-    const sum = (Number(i.qty) || 0) * (Number(i.price) || 0);
-    sub += sum;
-    const place = roomsLine(i) || i.location || '';
-    return `<tr data-b><td style="${cell}">${escapeHtml(i.name)}${place ? `<div style="font-size:11px;color:#3a4350;margin-top:2px;">${escapeHtml(place)}</div>` : ''}</td>
-<td style="${cell}text-align:center;white-space:nowrap;">${vpNum(i.qty)} ${escapeHtml(i.unit || '')}</td>
-<td style="${cell}text-align:right;white-space:nowrap;">${vpRub(i.price)}</td>
-<td style="${cell}text-align:right;white-space:nowrap;">${vpRub(sum)}</td></tr>`;
-  }).join('');
-  const total = Number(rec.total || 0), off = Math.round((sub - total) * 100) / 100;
-  const discount = rec.discount && off > 0
-    ? `<p data-b style="text-align:right;margin:0;padding:12px 0 0;">Сумма без скидки: ${vpRub(sub)}</p><p data-b style="text-align:right;margin:0;padding:4px 0 0;">Скидка: −${vpRub(off)}</p>` : '';
+  const c = vpCalc(rec, opt);
+  const rows = c.rows.map(r => `<tr data-b><td style="${cell}">${escapeHtml(r.name)}${r.place ? `<div style="font-size:11px;color:#3a4350;margin-top:2px;">${escapeHtml(r.place)}</div>` : ''}</td>
+<td style="${cell}text-align:center;white-space:nowrap;">${vpNum(r.qty)} ${escapeHtml(r.unit)}</td>
+<td style="${cell}text-align:right;white-space:nowrap;">${vpRub(r.price)}</td>
+<td style="${cell}text-align:right;white-space:nowrap;">${vpRub(r.sum)}</td></tr>`).join('');
+  const line = (text, pad) => `<p style="text-align:right;margin:0;padding:${pad}px 0 0;">${text}</p>`;
+  const discount = (c.off > 0 || c.extra > 0 ? line(`Сумма работ: ${vpRub(c.sub)}`, 12) : '')
+    + (c.off > 0 ? line(`Скидка: −${vpRub(c.off)}`, 4) : '')
+    + (c.extra > 0 ? line(`${escapeHtml(clean(opt.label) || 'Услуги прораба')} ${vpNum(opt.pct, 2)}%: ${vpRub(c.extra)}`, 4) : '');
   const note = opt.note && clean(rec.note)
     ? `<div style="margin-top:22px;padding-left:12px;border-left:3px solid #e8a900;font-size:12.5px;line-height:1.45;color:#33404f;">${clean(rec.note).split('\n')
       .map(l => `<div data-b>${escapeHtml(l) || '&nbsp;'}</div>`).join('')}</div>` : '';
@@ -53,7 +84,7 @@ ${clean(rec.title) ? `<p data-b style="margin:0;padding:0 0 6px;font-size:16px;f
 ${meta}
 <table style="width:100%;border-collapse:collapse;margin-top:16px;font-size:13px;"><thead><tr style="background:#f4f6f8;">
 <th style="${cell}text-align:left;">Работа</th><th style="${cell}">Объём</th><th style="${cell}text-align:right;">Цена</th><th style="${cell}text-align:right;">Сумма</th></tr></thead><tbody>${rows}</tbody></table>
-${discount}<p data-b style="text-align:right;margin:0;padding:14px 0 4px;font-size:19px;font-weight:700;">${estimate ? 'Итого по расчёту' : 'Итого'}: ${vpRub(total)}</p>${note}`;
+<div data-b>${discount}<p style="text-align:right;margin:0;padding:14px 0 4px;font-size:19px;font-weight:700;">${estimate ? 'Итого по расчёту' : 'Итого'}: ${vpRub(c.total)}</p></div>${note}`;
 }
 
 // Где кончаются листы: последняя граница строки, которая ещё помещается
@@ -113,42 +144,110 @@ function vpButtonsHtml() {
   return `<div class="vp-row"><button type="button" class="vp-btn vp-main" onclick="vpOpen('share')">Поделиться PDF</button><button type="button" class="vp-btn" onclick="vpOpen('save')">Скачать PDF</button></div>`;
 }
 
+// Правки прораба на этом телефоне. Если мастер потом изменил позицию, старая правка к ней не применяется.
+const vpKey = rec => 'vpdf:' + rec.id;
+function vpLoad(rec) {
+  let o = null;
+  try { o = JSON.parse(localStorage.getItem(vpKey(rec))); } catch (e) { /* нет или испорчено — с чистого листа */ }
+  if (!o || typeof o !== 'object') return {};
+  const items = {};
+  for (const [idx, e] of Object.entries(o.items || {})) {
+    const i = (rec.items || [])[idx];
+    if (i && e && e.was === vpWas(i)) items[idx] = e;
+  }
+  return { ...o, items };
+}
+const vpWas = i => JSON.stringify([i.name, Number(i.qty), Number(i.price)]);
+function vpStore(rec, opt) { try { localStorage.setItem(vpKey(rec), JSON.stringify(opt)); } catch (e) { /* память закрыта — просто не запомним */ } }
+
+// Читает окно. bad — поля, где вместо числа что-то другое.
+function vpRead(d) {
+  const val = id => (d.querySelector(id) || {}).value || '', bad = [], items = {};
+  d.querySelectorAll('[data-i]').forEach(f => {
+    const i = vpRec.items[f.dataset.i], k = f.dataset.k, n = vpParse(f.value);
+    f.classList.toggle('vp-bad', n === null);
+    if (n === null) { bad.push(f); return; }
+    if (n !== (Number(i[k]) || 0)) (items[f.dataset.i] ||= { was: vpWas(i) })[k] = n;
+  });
+  const pf = d.querySelector('#vpPct'), pct = pf.value.trim() ? vpParse(pf.value) : 0, pctBad = pct === null || pct > 500;
+  pf.classList.toggle('vp-bad', pctBad);
+  if (pctBad) bad.push(pf);
+  return { bad, opt: { from: val('#vpFrom'), to: val('#vpTo'), place: val('#vpPlace'), note: !!(d.querySelector('#vpNote') || {}).checked,
+    pct: pctBad ? 0 : pct, show: d.querySelector('#vpShow').checked, label: val('#vpLabel'), items } };
+}
+
+function vpSummary(d) {
+  const { bad, opt } = vpRead(d);
+  const was = Number(vpRec.total || 0), now = vpCalc(vpRec, opt).total, diff = vpR2(now - was);
+  d.querySelector('#vpLabelRow').hidden = !opt.show;
+  d.querySelector('#vpSum').innerHTML = bad.length ? 'Проверьте выделенные поля: нужно число, процент до 500.'
+    : `В PDF: <b>${vpRub(now)}</b>${diff ? `<br>По счёту мастера: ${vpRub(was)}. Разница: ${diff > 0 ? '+' : '−'}${vpRub(Math.abs(diff))}` : ''}${opt.note && (opt.pct || Object.keys(opt.items).length) ? '<br>Проверьте описание: в нём остались исходные цифры из счёта.' : ''}`;
+  if (!bad.length) vpStore(vpRec, opt);
+}
+
 function vpOpen(mode) {
   if (!vpRec || document.getElementById('vpDialog')) return;
   vpReady = null;
   const d = document.createElement('dialog');
   d.id = 'vpDialog';
-  const place = vpRec.address || vpRec.objectName || '';
-  d.innerHTML = `<form method="dialog" class="vp-form"><h2>Что указать в PDF</h2>
+  const o = vpLoad(vpRec), v = s => escapeHtml(s || ''), n = x => String(x ?? 0).replace('.', ',');
+  const place = o.place ?? (vpRec.address || vpRec.objectName || '');
+  const changed = o.pct > 0 || Object.keys(o.items || {}).length > 0;
+  const items = (vpRec.items || []).map((i, idx) => {
+    if (i.name === '3D-модель квартиры' && Number(i.price) === 0) return '';
+    const e = (o.items || {})[idx] || {};
+    return `<fieldset class="vp-item"><legend>${escapeHtml(i.name)}</legend>
+<label>Объём, ${escapeHtml(i.unit || 'ед.')}<input data-i="${idx}" data-k="qty" inputmode="decimal" autocomplete="off" value="${n(e.qty ?? i.qty)}"></label>
+<label>Цена, ₽<input data-i="${idx}" data-k="price" inputmode="decimal" autocomplete="off" value="${n(e.price ?? i.price)}"></label></fieldset>`;
+  }).join('');
+  d.innerHTML = `<form method="dialog" class="vp-form"><h2>PDF для заказчика</h2>
 <p>Имена из счёта в PDF не попадут. Пустые строки не печатаются.</p>
-<label>От кого<input id="vpFrom" autocomplete="off" maxlength="120" placeholder="Можно не заполнять"></label>
-<label>Кому<input id="vpTo" autocomplete="off" maxlength="120" placeholder="Можно не заполнять"></label>
+<label>От кого<input id="vpFrom" autocomplete="off" maxlength="120" placeholder="Можно не заполнять" value="${v(o.from)}"></label>
+<label>Кому<input id="vpTo" autocomplete="off" maxlength="120" placeholder="Можно не заполнять" value="${v(o.to)}"></label>
 <label>Объект или адрес<input id="vpPlace" autocomplete="off" maxlength="200" value="${escapeHtml(place)}"></label>
-${vpRec.note ? '<label class="vp-check"><input id="vpNote" type="checkbox"> Добавить описание из счёта</label>' : ''}
-<div id="vpMsg" role="status"></div>
-<div class="vp-row"><button type="button" class="vp-btn vp-main" id="vpGo">${mode === 'share' ? 'Поделиться' : 'Скачать'}</button><button type="button" class="vp-btn" id="vpCancel">Отмена</button></div></form>`;
+${vpRec.note ? `<label class="vp-check"><input id="vpNote" type="checkbox"${o.note ? ' checked' : ''}> Добавить описание из счёта</label>` : ''}
+<details class="vp-more"${changed ? ' open' : ''}><summary>Для прораба: процент, цены, объёмы</summary>
+<div class="vp-warn"><b>Меняйте на своё усмотрение.</b> Правки попадут только в PDF. Счёт на сайте не изменится: по ссылке останутся исходные цены, объёмы и сумма. Заказчику отправляйте PDF, а не ссылку.</div>
+<label>Мой процент, %<input id="vpPct" inputmode="decimal" autocomplete="off" placeholder="0" value="${o.pct ? n(o.pct) : ''}"></label>
+<label class="vp-check"><input type="radio" name="vpShow" id="vpHide"${o.show ? '' : ' checked'}> Включить в цены, заказчик процент не увидит</label>
+<label class="vp-check"><input type="radio" name="vpShow" id="vpShow"${o.show ? ' checked' : ''}> Показать отдельной строкой</label>
+<label id="vpLabelRow">Название строки<input id="vpLabel" autocomplete="off" maxlength="80" value="${escapeHtml(o.label || 'Услуги прораба')}"></label>
+<h3>Цены и объёмы</h3><p>Цены без вашего процента, он добавится сам. Объём 0 уберёт работу из PDF.</p>${items}
+<button type="button" class="vp-btn" id="vpReset">Вернуть как в счёте</button></details>
+<div id="vpSum"></div><div id="vpMsg" role="status"></div>
+<div class="vp-row"><button type="button" class="vp-btn vp-main" id="vpGo">${mode === 'share' ? 'Поделиться' : 'Скачать'}</button><button type="button" class="vp-btn" id="vpCancel">Закрыть</button></div></form>`;
   document.body.append(d);
   d.querySelector('form').addEventListener('submit', e => { e.preventDefault(); vpRun(mode); });
   d.querySelector('#vpGo').onclick = () => vpRun(mode);
   d.querySelector('#vpCancel').onclick = () => d.close();
   // поменяли поле — прежний готовый файл уже не подходит
-  d.addEventListener('input', () => { vpReady = null; if (!vpBusy) d.querySelector('#vpGo').textContent = mode === 'share' ? 'Поделиться' : 'Скачать'; });
+  const changedField = () => { vpReady = null; d.querySelector('#vpMsg').textContent = ''; if (!vpBusy) d.querySelector('#vpGo').textContent = mode === 'share' ? 'Поделиться' : 'Скачать'; vpSummary(d); };
+  d.addEventListener('input', changedField);
+  d.querySelector('#vpReset').onclick = () => {
+    d.querySelectorAll('[data-i]').forEach(f => { f.value = n(vpRec.items[f.dataset.i][f.dataset.k]); });
+    d.querySelector('#vpPct').value = '';
+    d.querySelector('#vpHide').checked = true;
+    changedField();
+  };
   d.addEventListener('close', () => d.remove());
   d.showModal();
+  vpSummary(d);
 }
 
 async function vpRun(mode) {
   const d = document.getElementById('vpDialog');
   if (!d || vpBusy) return;
-  const go = d.querySelector('#vpGo'), msg = d.querySelector('#vpMsg'), val = id => (d.querySelector(id) || {}).value || '';
+  const go = d.querySelector('#vpGo'), msg = d.querySelector('#vpMsg');
   const label = mode === 'share' ? 'Поделиться' : 'Скачать';
+  const { bad, opt } = vpRead(d);
+  if (bad.length) { d.querySelector('.vp-more').open = true; bad[0].focus(); return; }
+  if (!vpCalc(vpRec, opt).rows.length) { msg.textContent = 'В PDF не осталось ни одной работы.'; return; }
   vpBusy = true;
   go.disabled = true; go.textContent = 'Готовим PDF…'; msg.textContent = '';
   let next = label;
   try {
     if (!vpReady) {
-      const opt = { from: val('#vpFrom'), to: val('#vpTo'), place: val('#vpPlace'), note: !!(d.querySelector('#vpNote') || {}).checked };
-      const fields = [...d.querySelectorAll('input')];
+      const fields = [...d.querySelectorAll('input, #vpReset')];
       fields.forEach(f => { f.disabled = true; });
       try { vpReady = new File([await vpBuild(vpRec, opt)], vpFileName(vpRec), { type: 'application/pdf' }); }
       finally { fields.forEach(f => { f.disabled = false; }); }

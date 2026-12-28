@@ -38,3 +38,42 @@ test('листы кончаются на границе строки; слишк
   assert.deepStrictEqual(cuts([50], 80, 100), [0, 80]);
   assert.deepStrictEqual(cuts([250], 260, 100), [0, 100, 200, 260]);
 });
+
+const plain = v => JSON.parse(JSON.stringify(v));
+const two = { ...rec, total: 1150, items: [
+  { name: 'База', qty: 2, unit: 'м²', price: 75, location: 'Зал 1,5; кухня 0,5' }, { name: 'Ленты', qty: 4, unit: 'пог. м', price: 250, location: 'Углы' }] };
+
+test('процент в ценах: в PDF его не видно, строки сходятся с итогом', () => {
+  const c = setup(), r = plain(c.vpCalc(two, { pct: 10 }));
+  assert.deepStrictEqual(r.rows.map(x => [x.price, x.sum]), [[82.5, 165], [275, 1100]]);
+  assert.strictEqual(r.total, 1265);
+  assert.strictEqual(r.extra, 0);
+  const html = c.vpDocHtml(two, { pct: 10, label: 'Услуги прораба' });
+  assert.ok(!html.includes('прораба') && !html.includes('10%') && !html.includes('Сумма работ'));
+});
+
+test('процент отдельной строкой: цены прежние', () => {
+  const c = setup(), r = plain(c.vpCalc(two, { pct: 10, show: true }));
+  assert.deepStrictEqual([r.rows[0].price, r.sub, r.extra, r.total], [75, 1150, 115, 1265]);
+  assert.ok(c.vpDocHtml(two, { pct: 10, show: true, label: 'Организация' }).includes('Организация 10%: 115 ₽'));
+});
+
+test('свои цены и объёмы: 0 убирает работу, разбивка по комнатам не спорит с новым объёмом, счёт не меняется', () => {
+  const c = setup(), before = JSON.stringify(two);
+  const r = plain(c.vpCalc(two, { items: { 0: { qty: 3, price: 100 } } }));
+  assert.deepStrictEqual([r.rows[0].sum, r.rows[0].place, r.rows[1].place, r.total], [300, '', 'Углы', 1300]);
+  assert.deepStrictEqual(plain(c.vpCalc(two, { items: { 1: { qty: 0 } } })).rows.map(x => x.name), ['База']);
+  assert.strictEqual(JSON.stringify(two), before);
+});
+
+test('без правок итог как в счёте, скидка учитывается', () => {
+  const c = setup();
+  assert.strictEqual(c.vpCalc(two, {}).total, 1150);
+  assert.strictEqual(c.vpCalc({ ...two, discount: { kind: 'pct', value: 10 } }, {}).total, 1035);
+  assert.strictEqual(c.vpCalc({ ...two, discount: { kind: 'rub', value: 150 } }, {}).total, 1000);
+});
+
+test('числа с запятой и пробелом понятны, остальное — ошибка', () => {
+  const c = setup();
+  assert.deepStrictEqual(['96,97', '1 200', '0', '', '-5', 'пять'].map(x => c.vpParse(x)), [96.97, 1200, 0, null, null, null]);
+});
