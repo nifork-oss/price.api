@@ -242,7 +242,21 @@ h1 { font-weight: 700; letter-spacing: -0.025em; }
 .stamp b { font-size: 18px; }
 .stamp .okc b { color: var(--s-ok); }
 .pay-list { border-top: none; margin-top: 8px; color: var(--s-ink2); font-family: var(--narrow); font-size: 14px; }
-.note-box { border-left: 3px solid var(--tape-d); }
+.note-box { border-left: 3px solid var(--tape-d); white-space: pre-line; overflow-wrap: anywhere; }
+/* PDF: кнопки и окно «Что указать в PDF» (view-pdf.js) */
+.vp-row { display: flex; gap: 8px; margin-top: 16px; }
+.vp-btn { flex: 1; min-height: 46px; border: 1.5px solid var(--s-ink); border-radius: 8px; background: #fff; color: var(--s-ink); font-family: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.vp-btn.vp-main { background: var(--tape); border-color: var(--tape); }
+.vp-btn:disabled { opacity: .6; }
+#vpDialog { width: min(440px, calc(100vw - 24px)); box-sizing: border-box; border: none; border-radius: 10px; padding: 18px 16px; color: var(--s-ink); }
+#vpDialog::backdrop { background: rgba(20,24,31,.5); }
+.vp-form h2 { margin: 0 0 4px; font-size: 19px; }
+.vp-form p { margin: 0 0 12px; font-size: 13.5px; color: var(--s-ink2); }
+.vp-form label { display: block; margin-bottom: 10px; font-size: 13.5px; font-weight: 600; }
+.vp-form input:not([type=checkbox]) { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 11px 10px; border: 1px solid #aeb5be; border-radius: 6px; font-family: inherit; font-size: 16px; }
+.vp-form .vp-check { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0; }
+.vp-check input { width: 20px; height: 20px; accent-color: var(--s-ink); }
+#vpMsg { font-size: 13.5px; }
 .footer-link { color: var(--s-ink3); }
 /* вкладки связанных документов: работы ↔ материалы */
 .doc-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
@@ -268,6 +282,7 @@ h1 { font-weight: 700; letter-spacing: -0.025em; }
 <script src="calc-flat.js?v=7cb1bfce"></script>
 <script src="calc-3d-textures.js?v=20261223-decor"></script>
 <script src="calc-3d.js?v=20261224-mobile-toolbar"></script>
+<script src="view-pdf.js?v=16a88f4d"></script>
 <script>
 // Сервер: на moysite.duckdns.org — через nginx этого же VPS (/price-api/ →
 // price-api.nifork.workers.dev, у части провайдеров workers.dev заблокирован),
@@ -279,7 +294,7 @@ const WORKER_URL = location.hostname === "moysite.duckdns.org"
 function escapeHtml(str) {
 return String(str ?? '')
 .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-.replace(/"/g, "&quot;").replace(/'/g, "&#14181f;");
+.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 function getIdFromUrl() {
@@ -501,6 +516,7 @@ ${model3d ? '<button id="viewModel3D" type="button" class="vw-chip">Открыт
 <div class="items-list">${rows || '<div style="text-align:center; color:#8d97a5; padding:16px 0;">Нет позиций</div>'}</div>
 ${renderDiscountHtml(rec)}
 ${renderTotalsHtml(rec, isEstimate)}
+${typeof vpButtonsHtml === 'function' ? vpButtonsHtml() : ''}
 </div>
 
 <div class="card" id="vwCard" style="display:none;"></div>
@@ -514,6 +530,7 @@ ${renderAttachmentsHtml(rec.attachments)}
 `;
 content.style.display = 'block';
 if (model3d) document.getElementById('viewModel3D').onclick = () => open3D(model3d);
+if (typeof vpButtonsHtml === 'function') vpRec = rec;
 vwInit(rec);
 }
 

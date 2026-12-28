@@ -1816,7 +1816,7 @@ ${isEstimate ? '<p style="margin: 0 0 6px; font-size: 12px; color: #8a5a14; back
 <p style="margin: 6px 0; font-size: 14px;"><b>Дата:</b> ${dateStr}</p>
 ${client ? `<p style="margin: 6px 0; font-size: 14px;"><b>Заказчик:</b> ${escapeHtml(client)}</p>` : ''}
 ${address ? `<p style="margin: 6px 0; font-size: 14px;"><b>Адрес объекта:</b> ${escapeHtml(address)}</p>` : ''}
-${note ? `<p style="margin: 6px 0; font-size: 14px;"><b>Пояснение:</b> ${escapeHtml(note)}</p>` : ''}
+${note ? `<p style="margin: 6px 0; font-size: 14px; white-space: pre-line;"><b>Пояснение:</b> ${escapeHtml(note)}</p>` : ''}
 <table style="width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 13px;">
 <thead>
 <tr style="background-color: #f4f6f8;">
