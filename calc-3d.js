@@ -687,6 +687,58 @@ function v3Inset(pts, d) {
   const cx = pts.reduce((a, q) => a + q[0], 0) / pts.length, cy = pts.reduce((a, q) => a + q[1], 0) / pts.length;
   return pts.map(([x, y]) => { const l = Math.hypot(cx - x, cy - y) || 1; return [x + (cx - x) / l * d, y + (cy - y) / l * d]; });
 }
+// Треки на потолке: measure.tracks3d = [{ p: [[x, y], …], w }] — ломаная в метрах, только для 3D, на расчёт не влияет
+function v3Tracks(room) {
+  const list = room?.measure?.tracks3d, plan = room?.plan;
+  if (!Array.isArray(list) || !plan) return [];
+  return list.slice(0, 20).map(e => {
+    const p = Array.isArray(e?.p) ? e.p.map(q => Array.isArray(q) ? [Number(q[0]) + plan.x, Number(q[1]) + plan.y] : [NaN, NaN]) : [];
+    return p.length >= 2 && p.every(q => q.every(Number.isFinite)) ? { p, w: Math.min(0.2, v3Num(e.w) || 0.03) } : null;
+  }).filter(Boolean);
+}
+function v3AddTracks(parent, room, y, mats) {
+  v3Tracks(room).forEach(({ p, w }) => {
+    for (let i = 1; i < p.length; i++) {
+      const [a, b] = [p[i - 1], p[i]], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 0.01) continue;
+      // углы закрыты: каждый кусок длиннее на половину ширины с обеих сторон
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(len + w, 0.015, w), mats.track);
+      mesh.position.set((a[0] + b[0]) / 2, y - 0.0075, (a[1] + b[1]) / 2);
+      mesh.rotation.y = -Math.atan2(b[1] - a[1], b[0] - a[0]);
+      mesh.userData.walkThroughTrim = true;
+      parent.add(mesh);
+    }
+  });
+}
+// Встроенные светильники и вытяжки: measure.fixtures3d = [{ t: 'spot' | 'vent', x, y, z, d }], z — высота потолка в этом месте.
+// Только для 3D, на расчёт не влияет
+function v3Fixtures(room) {
+  const list = room?.measure?.fixtures3d, plan = room?.plan;
+  if (!Array.isArray(list) || !plan) return [];
+  return list.slice(0, 200).map(e => {
+    const vent = e?.t === 'vent', [x, y, z] = [e?.x, e?.y, e?.z].map(v => v == null || v === '' ? NaN : Number(v));
+    if (![x, y, z].every(Number.isFinite) || !(z > 1.5) || !(vent || e.t === 'spot')) return null;
+    return { vent, x: x + plan.x, y: y + plan.y, z, d: Math.min(0.5, v3Num(e.d) || (vent ? 0.17 : 0.12)) };
+  }).filter(Boolean);
+}
+function v3AddFixtures(parent, room, mats) {
+  const disc = (f, d, h, drop, material) => {
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(d / 2, d / 2, h, 28), material);
+    mesh.position.set(f.x, f.z - drop - h / 2, f.y);
+    mesh.userData.walkThroughTrim = true;
+    parent.add(mesh);
+  };
+  v3Fixtures(room).forEach(f => {
+    disc(f, f.d, 0.012, 0, mats.fixture);                          // гипсовый корпус или решётка вытяжки
+    if (f.vent) {
+      disc(f, f.d * 0.78, 0.001, 0.012, mats.fixtureHole);         // щель вокруг клапана
+      disc(f, f.d * 0.56, 0.008, 0.013, mats.fixture);
+    } else {
+      disc(f, f.d * 0.62, 0.001, 0.012, mats.fixtureHole);         // углубление с лампой
+      disc(f, f.d * 0.42, 0.001, 0.013, mats.lamp);
+    }
+  });
+}
 // вертикальная полоска от p до q на высоте y0…y1 (кромка ниши, борт короба, торцы)
 function v3Strip(parent, p, q, y0, y1, material) {
   const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
@@ -1066,6 +1118,8 @@ function addRoom(parent, item, source, mats) {
   v3CeilingTrim(parent,source,FIELD,mats.trim);
   v3AddGklScreens(parent,source,FIELD,mats);
   v3AddBlocks(parent,source,mats);
+  v3AddTracks(parent,source,FIELD,mats);
+  v3AddFixtures(parent,source,mats);
   v3AddPaint(parent,source,item,pts,round,lv,mats);
   const mid = flatLabelPoint(pts);
   v3AddTapes(parent,v3Tapes(source,item.pts,pts,lv),mats,(x,z)=>{
@@ -1139,6 +1193,10 @@ function buildScene() {
     ceilBox: new THREE.MeshStandardMaterial({ color: 0xdcd6cb, roughness: 1, side: THREE.DoubleSide }),
     recess: new THREE.MeshStandardMaterial({ color: 0xf3efe6, emissive: 0x212120, roughness: 1, side: THREE.BackSide }),
     gap: new THREE.MeshBasicMaterial({ color: 0x4a4640, side: THREE.BackSide }),   // теневой зазор
+    track: new THREE.MeshStandardMaterial({ color: 0x1f2225, roughness: 0.6 }),
+    fixture: new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x55534e, roughness: 0.9 }),
+    fixtureHole: new THREE.MeshBasicMaterial({ color: 0x55504a }),
+    lamp: new THREE.MeshBasicMaterial({ color: 0xfff1c4 }),
     none: new THREE.MeshBasicMaterial({ visible: false }),
     cornice: new THREE.MeshStandardMaterial({ color: 0xf6f3ec, emissive: 0x141311, roughness: 0.8, side: THREE.DoubleSide }),
     light: new THREE.MeshBasicMaterial({ color: 0xffc04d }),
@@ -1444,6 +1502,8 @@ window.v3WallTrimParts = v3WallTrimParts;
 window.v3OpeningParts = v3OpeningParts;   // для проверок
 window.v3CeilStrips = v3CeilStrips;
 window.v3Levels = v3Levels;
+window.v3Tracks = v3Tracks;
+window.v3Fixtures = v3Fixtures;
 window.v3Tapes = v3Tapes;
 window.v3PaintRects = v3PaintRects;
 window.v3PolyMinusNiches = v3PolyMinusNiches;
