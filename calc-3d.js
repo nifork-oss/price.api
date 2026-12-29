@@ -12,7 +12,7 @@ const ORBIT_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/contro
 let renderer, scene, camera, controls, frame, host, resizeObserver, dirty = false;
 let threeReady = null;
 let activeModel = null;
-let lights = null, wallMaterials = new Set(), roofs = [], doorLeaves = [], tapeLabels = [], paints = [], finishTextures = [];
+let lights = null, wallMaterials = new Set(), roofs = [], doorLeaves = [], tapeLabels = [], paints = [], cornices = [], finishTextures = [];
 let inside = false, floors = [], labels = [], yaw = 0, pitch = 0, walk = null, look = null;
 const EYE = 1.6;
 const WALL = 0.12;
@@ -456,7 +456,7 @@ function v3Cornice(parent, roomPts, strips, lv, FIELD, mats, inset=WALL/2, fasci
   g.computeVertexNormals();
   const mesh=new THREE.Mesh(g,mats.cornice);
   mesh.userData.walkThroughTrim=true;
-  parent.add(mesh);
+  parent.add(mesh); cornices.push(mesh);
 }
 // дверное полотно, приоткрытое внутрь комнаты (на 80°) — сквозь проём видно соседнюю комнату
 function addDoorLeaf(parent, a, b, t0, t1, h, inner, material) {
@@ -632,7 +632,7 @@ function v3AddPaint(parent, room, item, pts, round, lv, mats) {
     }
     const mesh = new THREE.Mesh(geo, e.s === 'pm' ? mats.paintPm : mats.paintM2);
     if (y) { mesh.rotation.x = -Math.PI / 2; mesh.position.y = y; }
-    mesh.userData = { walkThroughTrim: true, paint: { name: String(e.name || '').slice(0, 120), pm: e.s === 'pm' } };
+    mesh.userData = { walkThroughTrim: true, paint: { name: String(e.name || '').slice(0, 120), pm: e.s === 'pm', plain: e.plain === true } };
     parent.add(mesh); paints.push(mesh);
   });
 }
@@ -690,7 +690,43 @@ function v3Strip(parent, p, q, y0, y1, material) {
   if (len < 0.01) return;
   wallSegment(parent, p, q, 0, len, y0, y1, 0.02, material);
 }
-function addCeilEl(parent, st, CH, mats, up = 0) {
+// Прямоугольник короба без ниш, попавших внутрь (ниша углом «Г» на соседней стене): куски, вместе дающие остаток.
+// Не прямоугольники по осям не трогаем.
+function v3PolyMinusNiches(poly, niches) {
+  const box = p => {
+    const xs = p.map(q => q[0]), ys = p.map(q => q[1]), r = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    return p.length === 4 && p.every(q => [r[0], r[2]].some(x => Math.abs(x - q[0]) < 1e-6) && [r[1], r[3]].some(y => Math.abs(y - q[1]) < 1e-6)) ? r : null;
+  };
+  const b = box(poly);
+  const cut = b ? niches.map(box).filter(n => n && Math.min(n[2], b[2]) - Math.max(n[0], b[0]) > 0.005 && Math.min(n[3], b[3]) - Math.max(n[1], b[1]) > 0.005) : [];
+  if (!cut.length) return [poly];
+  const line = (lo, hi, i) => [...new Set([lo, hi, ...cut.flatMap(n => [n[i], n[i + 2]])])].filter(v => v >= lo && v <= hi).sort((p, q) => p - q);
+  const X = line(b[0], b[2], 0), Y = line(b[1], b[3], 1), out = [];
+  for (let i = 1; i < X.length; i++) for (let j = 1; j < Y.length; j++) {
+    const x = (X[i - 1] + X[i]) / 2, y = (Y[j - 1] + Y[j]) / 2;
+    if (X[i] - X[i - 1] < 1e-6 || Y[j] - Y[j - 1] < 1e-6 || cut.some(n => x > n[0] && x < n[2] && y > n[1] && y < n[3])) continue;
+    out.push([[X[i - 1], Y[j - 1]], [X[i], Y[j - 1]], [X[i], Y[j]], [X[i - 1], Y[j]]]);
+  }
+  return out;
+}
+// Части отрезка p–q, не попавшие внутрь многоугольников: стенка ниши не перегораживает соседнюю нишу
+function v3SegOutside(p, q, polys) {
+  const dx = q[0] - p[0], dy = q[1] - p[1], cuts = [0, 1], out = [];
+  polys.forEach(poly => poly.forEach((a, i) => {
+    const b = poly[(i + 1) % poly.length], ex = b[0] - a[0], ey = b[1] - a[1], d = dx * ey - dy * ex;
+    if (Math.abs(d) < 1e-9) return;
+    const t = ((a[0] - p[0]) * ey - (a[1] - p[1]) * ex) / d;
+    if (t > 0 && t < 1) cuts.push(t);
+  }));
+  cuts.sort((a, b) => a - b);
+  for (let i = 1; i < cuts.length; i++) {
+    const m = (cuts[i - 1] + cuts[i]) / 2;
+    if (cuts[i] - cuts[i - 1] < 1e-6 || polys.some(poly => inPoly(p[0] + dx * m, p[1] + dy * m, poly))) continue;
+    out.push([[p[0] + dx * cuts[i - 1], p[1] + dy * cuts[i - 1]], [p[0] + dx * cuts[i], p[1] + dy * cuts[i]]]);
+  }
+  return out;
+}
+function addCeilEl(parent, st, CH, mats, up = 0, niches = []) {
   const [s0, s1, b, a] = st.poly;
   const flat = (pts, y, material) => {
     const mesh = new THREE.Mesh(new THREE.ShapeGeometry(v3Shape(pts)), material);
@@ -700,17 +736,19 @@ function addCeilEl(parent, st, CH, mats, up = 0) {
     const top = Math.max(CH + st.h, CH + up + 0.05), base = CH + up;
     roofs.push(flat(st.poly, top, mats.nicheTop));                               // потолок ниши
     wallSegment(parent, s0, s1, 0, Math.hypot(s1[0] - s0[0], s1[1] - s0[1]), CH - 0.01, top, WALL, mats.wall); // стена в нише
-    v3Strip(parent, a, b, base, top, mats.ceilEdge);                 // стенка ниши
+    v3SegOutside(a, b, niches.filter(n => n !== st.poly)).forEach(([p, q]) => v3Strip(parent, p, q, base, top, mats.ceilEdge)); // стенка ниши
     if (st.cutA) v3Strip(parent, s0, a, base, top, mats.ceilEdge);
     if (st.cutB) v3Strip(parent, s1, b, base, top, mats.ceilEdge);
     if (st.light) v3Light(parent, st, top - 0.015, mats);
   } else {
     // с уровнями (ceil3d.up) короб — полоса нижнего уровня: от стен до поля; иначе свисает с потолка
     const bh = up > 0 ? up : st.h, bottom = up > 0 ? CH : CH - st.h;
-    const geo = new THREE.ExtrudeGeometry(v3Shape(st.poly), { depth: bh, bevelEnabled: false });
-    const box = new THREE.Mesh(geo, mats.ceilBox);
-    box.rotation.x = -Math.PI / 2; box.position.y = bottom; box.receiveShadow = true;
-    parent.add(box);
+    v3PolyMinusNiches(st.poly, niches).forEach(poly => {
+      const geo = new THREE.ExtrudeGeometry(v3Shape(poly), { depth: bh, bevelEnabled: false });
+      const box = new THREE.Mesh(geo, mats.ceilBox);
+      box.rotation.x = -Math.PI / 2; box.position.y = bottom; box.receiveShadow = true;
+      parent.add(box);
+    });
     if (st.light) v3Light(parent, st, bottom - 0.012, mats);
   }
 }
@@ -988,13 +1026,15 @@ function addRoom(parent, item, source, mats) {
     for (let k = 1; k < arc.length; k++) wallSegment(parent, arc[k - 1], arc[k], 0, Math.hypot(arc[k][0] - arc[k - 1][0], arc[k][1] - arc[k - 1][1]), 0, H, WALL,
       v3WallMaterial(mats,v3WallFinish(trimMeasure,i).wall), v3WallJoins(round.poly, (at + k - 1) % round.poly.length));
   });
-  strips.filter(st => st.type === 'niche').forEach(st => shape.holes.push(v3Path(v3Inset(st.poly, 0.004))));
+  // ниши углом «Г» накладываются в углу: пересекающиеся вырезы ломают потолок, поэтому второй — без общей части
+  const nichePolys = strips.filter(st => st.type === 'niche').map(st => st.poly);
+  nichePolys.forEach((poly, i) => v3PolyMinusNiches(poly, nichePolys.slice(0, i)).forEach(p => shape.holes.push(v3Path(v3Inset(p, 0.001)))));
   if (lv) lv.recess.forEach(r => shape.holes.push(v3Path(r.pts)));
   const ceil = new THREE.Mesh(new THREE.ShapeGeometry(shape), mats.ceil);
   ceil.rotation.x = -Math.PI / 2; ceil.position.y = FIELD;
   parent.add(ceil);
   roofs.push(ceil);
-  strips.forEach(st => addCeilEl(parent, st, CH, mats, up));
+  strips.forEach(st => addCeilEl(parent, st, CH, mats, up, nichePolys));
   if (lv) {
     const solid = (poly, y0, h, material) => {
       const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(v3Shape(poly), { depth: h, bevelEnabled: false }), material);
@@ -1040,7 +1080,7 @@ function addRoom(parent, item, source, mats) {
 }
 function disposeScene() {
   if (!scene) return;
-  floors = []; labels = []; wallMaterials.clear(); roofs = []; doorLeaves = []; tapeLabels = []; paints = [];
+  floors = []; labels = []; wallMaterials.clear(); roofs = []; doorLeaves = []; tapeLabels = []; paints = []; cornices = [];
   finishTextures.forEach(texture=>texture.dispose()); finishTextures=[];
   scene.traverse(o => {
     if (o.geometry) o.geometry.dispose();
@@ -1192,7 +1232,7 @@ function walkTo(clientX, clientY) {
   const shade = hits.find(h => h.object.userData.paint && h.object.visible && (!solid || h.distance <= solid.distance));
   if (shade) {
     const p = shade.object.userData.paint;
-    host.querySelector('.v3-hint').textContent = `${p.name} · посчитано${p.pm ? ' в пог. м' : ' в м²'}`;
+    host.querySelector('.v3-hint').textContent = p.plain ? p.name : `${p.name} · посчитано${p.pm ? ' в пог. м' : ' в м²'}`;
     return;
   }
   const hit = hits.find(h => h.object.isMesh && h.object.visible && !h.object.userData.walkThroughTrim);
@@ -1313,12 +1353,15 @@ async function open3D(model) {
     host.insertBefore(legend,host.querySelector('.v3-hint'));
   }
   if (paints.length) {
+    // с раскраской карнизы скрыты: за ними видно, до какого места сделаны стена и потолок
+    cornices.forEach(c => { c.visible = false; });
     const legend = document.createElement('div');
     legend.className = 'v3-legend';
     legend.innerHTML = '<span class="v3-paint-m2">Посчитано, м²</span><span class="v3-paint-pm">Посчитано, пог. м</span><button type="button" class="v3-paint-btn">Скрыть</button>';
     legend.querySelector('button').onclick = e => {
       const on = !paints[0]?.visible;
       paints.forEach(p => { p.visible = on; });
+      cornices.forEach(c => { c.visible = !on; });
       e.target.textContent = on ? 'Скрыть' : 'Показать';
     };
     host.insertBefore(legend, host.querySelector('.v3-hint'));
@@ -1390,6 +1433,8 @@ window.v3CeilStrips = v3CeilStrips;
 window.v3Levels = v3Levels;
 window.v3Tapes = v3Tapes;
 window.v3PaintRects = v3PaintRects;
+window.v3PolyMinusNiches = v3PolyMinusNiches;
+window.v3SegOutside = v3SegOutside;
 window.v3RoundCorners = v3RoundCorners;
 window.v3Debug = () => ({ camera, set: (x, z, y, p) => { camera.position.set(x, EYE, z); yaw = y; pitch = p; placeEye(); } });
 window.open3D = open3D;
