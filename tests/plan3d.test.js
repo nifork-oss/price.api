@@ -217,3 +217,19 @@ test('теневой зазор у углубления: потолок шире
   assert.deepStrictEqual([span(a.pts, 0), span(a.gap.pts, 0), span(a.gap.pts, 1)], [[1, 6], [0.9875, 6.0125], [-0.0125, 3.0125]]);
   assert.strictEqual(lv('{ rect: [0, 0, 5, 3], h: 0.05 }').gap, undefined);
 });
+
+test('трек на потолке: точки сдвинуты на место комнаты, неверные записи пропускаются', () => {
+  const run = setup();
+  const tr = list => run(`v3Tracks({ plan: { x: 1, y: 2 }, measure: { tracks3d: ${list} } })`);
+  assert.deepStrictEqual(tr('[{ p: [[2, 5], [5, 5], [5, 4]] }]'), [{ p: [[3, 7], [6, 7], [6, 6]], w: 0.03 }]);
+  assert.deepStrictEqual(tr('[null, {}, { p: [[1, 1]] }, { p: [[1, "a"], [2, 2]] }]'), []);
+  assert.deepStrictEqual(tr('undefined'), []);
+});
+
+test('светильники и вытяжки: место комнаты, размер по умолчанию, неверные записи пропускаются', () => {
+  const run = setup();
+  const fx = list => run(`v3Fixtures({ plan: { x: 1, y: 2 }, measure: { fixtures3d: ${list} } })`);
+  assert.deepStrictEqual(fx('[{ t: "spot", x: 0.5, y: 1, z: 3.05 }, { t: "vent", x: -0.5, y: 0, z: 3.25, d: 0.2 }]'),
+    [{ vent: false, x: 1.5, y: 3, z: 3.05, d: 0.12 }, { vent: true, x: 0.5, y: 2, z: 3.25, d: 0.2 }]);
+  assert.deepStrictEqual(fx('[null, { t: "lamp", x: 1, y: 1, z: 3 }, { t: "spot", x: 1, z: 3 }, { t: "spot", x: 1, y: 1 }]'), []);
+});
