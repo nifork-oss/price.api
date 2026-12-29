@@ -187,3 +187,11 @@ test('скруглённый угол: стены укорочены на рад
   assert.ok(res.poly.slice(1, 14).every(p => r(Math.hypot(p[0] - 3.8, p[1] - 0.2)) === 0.2));
   assert.strictEqual(run(code('undefined')).poly.length, 4);
 });
+
+test('раскраска посчитанного: дверь и окно вырезаются из стены, площадь сходится', () => {
+  const run = setup();
+  const res = run('v3PaintRects(0, 5, 0, 3, [{ a0: 1, a1: 2, y0: 0, y1: 2 }, { a0: 3, a1: 4, y0: 1, y1: 2.5 }])');
+  assert.strictEqual(r(res.reduce((s, [a, b, c, d]) => s + (b - a) * (d - c), 0)), 15 - 2 - 1.5);
+  assert.ok(res.every(([a, b, c, d]) => b > a && d > c));
+  assert.deepStrictEqual(run('v3PaintRects(0.1, 2, 0, 3, [])'), [[0.1, 2, 0, 3]]);
+});
