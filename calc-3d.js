@@ -2,6 +2,7 @@
 // Контуры — из плана квартиры (flatItems), проёмы и высоты — как в «Рулетке» (openingSpan, openingVert, wallHeightOf).
 // Закарнизные ниши и короба — с вкладки «Потолок» (ceilElStrips): ниша уходит вверх, короб свисает вниз.
 // Уровни потолка (measure.ceil3d): поле выше полос на up, карниз по краю поля, зоны ниже (low), углубления (recess).
+// Ленты и мелочи у окон (measure.tapes3d, measure.blocks3d) — только для 3D: поклеенные ленты зелёные, оставшиеся оранжевые.
 // «Внутри» — вид с высоты глаз: осмотреться пальцем, перейти — касанием пола; потолок виден только снизу.
 // Оси: x плана → x сцены, y плана (вниз) → z сцены, высота — y сцены; вид сверху совпадает с 2D-планом.
 (function () {
@@ -11,7 +12,7 @@ const ORBIT_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/contro
 let renderer, scene, camera, controls, frame, host, resizeObserver, dirty = false;
 let threeReady = null;
 let activeModel = null;
-let lights = null, wallMaterials = new Set(), roofs = [], doorLeaves = [], finishTextures = [];
+let lights = null, wallMaterials = new Set(), roofs = [], doorLeaves = [], tapeLabels = [], finishTextures = [];
 let inside = false, floors = [], labels = [], yaw = 0, pitch = 0, walk = null, look = null;
 const EYE = 1.6;
 const WALL = 0.12;
@@ -40,7 +41,9 @@ function ensureThree() {
 // Номера стен с окнами до плиты в 3D начинаются с 1. Замер не меняется.
 function v3OpeningParts(o, len, wallH, levels) {
   if (!o || !(openingWidth(o) > 0)) return [];
-  const [a0, a1] = openingSpan(o, len);
+  let [a0, a1] = openingSpan(o, len);
+  // exact3d — окно до самого угла: «Рулетка» держит проём не шире 90% стены
+  if (o.exact3d && o.from !== 'end') { a0 = Math.min(len, v3Num(o.off)); a1 = Math.min(len, a0 + openingWidth(o)); }
   const v = openingVert(o, wallH);
   const top = y => Math.min(wallH, y);
   if (o.type === 'balcony') {
@@ -469,6 +472,80 @@ function addDoorLeaf(parent, a, b, t0, t1, h, inner, material) {
 }
 // Полосы ниш и коробов комнаты в координатах плана квартиры:
 // [{ type: 'niche' | 'box', h, light, poly: [s0, s1, b, a], cutA, cutB }]
+// Ленты из замера: measure.tapes3d = [{ n: 1, done: true, name: 'Холл, угол', p: [[x, y, высота], …] }], у арки вместо p —
+// arch: номер арки с нуля и side: ±1 (сторона). Точки — как на чертеже замера, от его первого угла; лежащие на стене
+// сдвигаются на её лицевую грань. Возвращает точки в координатах плана квартиры.
+function v3Tapes(room, base, moved, levels) {
+  const list = room?.measure?.tapes3d, plan = room?.plan;
+  if (!Array.isArray(list) || !plan || !base?.length) return [];
+  const sign = flatArea2(base) > 0 ? 1 : -1, n = base.length;
+  const snap = ([x, y, z]) => {
+    const p = [Number(x) + plan.x, Number(y) + plan.y];
+    let out = p.slice();
+    const corner = base.findIndex(q => Math.hypot(q[0] - p[0], q[1] - p[1]) < 0.03);
+    if (corner >= 0) out = moved[corner].slice();
+    for (let i = 0; i < n; i++) {
+      const a = base[i], b = base[(i + 1) % n], dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+      if (len < 0.03) continue;
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len / len));
+      if (Math.hypot(a[0] + dx * t - p[0], a[1] + dy * t - p[1]) > 0.03) continue;
+      out[0] -= dy / len * sign * WALL / 2; out[1] += dx / len * sign * WALL / 2;
+    }
+    return [out[0], out[1], Number(z)];
+  };
+  return list.slice(0, 300).map(e => {
+    if (!e || typeof e !== 'object') return null;
+    let pts = null;
+    if (Number.isInteger(e.arch)) {
+      const src = levels?.arches?.[e.arch];
+      if (!src) return null;
+      const ar = v3FitArch(src, moved), W = Math.hypot(ar.b[0] - ar.a[0], ar.b[1] - ar.a[1]);
+      const ux = (ar.b[0] - ar.a[0]) / W, uy = (ar.b[1] - ar.a[1]) / W, k = (e.side < 0 ? -1 : 1) * ar.t / 2;
+      const at = (d, z) => [ar.a[0] + ux * d - uy * k, ar.a[1] + uy * d + ux * k, z];
+      pts = [at(0, 0), ...v3ArchHead(W, ar.top, Math.min(ar.r, W / 2)).map(([d, z]) => at(d, z)), at(W, 0)];
+    } else if (Array.isArray(e.p) && e.p.length >= 2 && e.p.every(q => Array.isArray(q) && q.length === 3 && q.every(v => Number.isFinite(Number(v))))) pts = e.p.map(snap);
+    return pts ? { n: Number(e.n) || 0, done: !!e.done, name: String(e.name || '').slice(0, 80), pts } : null;
+  }).filter(Boolean);
+}
+function v3AddTapes(parent, tapes, mats, middle) {
+  const T = 0.034, up = new THREE.Vector3(0, 1, 0);
+  tapes.forEach(t => {
+    const V = t.pts.map(([x, y, z]) => new THREE.Vector3(x, z, y));
+    for (let i = 1; i < V.length; i++) {
+      const d = V[i].clone().sub(V[i - 1]), len = d.length();
+      if (len < 0.001) continue;
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(T, len + T * 0.6, T), t.done ? mats.tapeDone : mats.tapeLeft);
+      mesh.position.copy(V[i - 1]).addScaledVector(d, 0.5);
+      mesh.quaternion.setFromUnitVectors(up, d.normalize());
+      mesh.userData.walkThroughTrim = true;
+      parent.add(mesh);
+    }
+    if (!t.n) return;
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = t.done ? '#137a35' : '#c4470b'; ctx.beginPath(); ctx.arc(32, 32, 30, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 34px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String(t.n), 32, 34);
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false }));
+    const k = Math.floor(V.length / 2), at = V.length === 2 ? V[0].clone().lerp(V[1], 0.5 + (t.n % 3 - 1) * 0.08) : V[k].clone();
+    // номер чуть отходит от стены к середине комнаты, чтобы не тонул в ней
+    const c = middle(at.x, at.z), to = new THREE.Vector3(c[0] - at.x, 0, c[1] - at.z);
+    if (to.length() > 0.01) at.addScaledVector(to.normalize(), 0.14);
+    if (V.every(q => q.y > 2.7)) at.y -= 0.1;
+    label.position.copy(at); label.scale.set(0.15, 0.15, 1); label.visible = false;
+    label.userData.tape = t;
+    parent.add(label); tapeLabels.push(label);
+  });
+}
+// Выступы, глухие полосы и подоконная часть: measure.blocks3d = [{ rect: [x0, y0, x1, y1], z: [низ, верх], gkl: true }]
+function v3AddBlocks(parent, room, mats) {
+  const plan = room?.plan, list = room?.measure?.blocks3d;
+  if (!plan || !Array.isArray(list)) return;
+  list.slice(0, 60).forEach(e => {
+    const r = Array.isArray(e?.rect) ? e.rect.map(Number) : [], z = Array.isArray(e?.z) ? e.z.map(Number) : [];
+    if (r.length !== 4 || z.length !== 2 || ![...r, ...z].every(Number.isFinite)) return;
+    addBox(parent, r[2] - r[0], z[1] - z[0], r[3] - r[1], (r[0] + r[2]) / 2 + plan.x, (z[0] + z[1]) / 2, (r[1] + r[3]) / 2 + plan.y, 0, e.gkl ? mats.gkl : mats.block);
+  });
+}
 function v3CeilStrips(room) {
   const m = room && room.measure, plan = room && room.plan;
   const els = m && Array.isArray(m.ceilEls) ? m.ceilEls : [];
@@ -843,6 +920,16 @@ function addRoom(parent, item, source, mats) {
   }
   v3CeilingTrim(parent,source,FIELD,mats.trim);
   v3AddGklScreens(parent,source,FIELD,mats);
+  v3AddBlocks(parent,source,mats);
+  const mid = flatLabelPoint(pts);
+  v3AddTapes(parent,v3Tapes(source,item.pts,pts,lv),mats,(x,z)=>{
+    // в длинной комнате — к ближайшему свободному месту, а не к её далёкой середине
+    let best = null;
+    for (let k=0;k<8;k++) { const a=k*Math.PI/4, q=[x+Math.cos(a)*0.5,z+Math.sin(a)*0.5]; if (!inPoly(q[0],q[1],pts)) continue;
+      const free=Math.min(...pts.map((s,i)=>{ const e=pts[(i+1)%pts.length],dx=e[0]-s[0],dz=e[1]-s[1],l=dx*dx+dz*dz||1,t=Math.max(0,Math.min(1,((q[0]-s[0])*dx+(q[1]-s[1])*dz)/l)); return Math.hypot(s[0]+dx*t-q[0],s[1]+dz*t-q[1]); }));
+      if (!best || free>best.free+1e-6) best={q,free}; }
+    return best ? best.q : mid;
+  });
   // подпись над комнатой: название и площадь
   const p = flatLabelPoint(pts);
   const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 128;
@@ -858,7 +945,7 @@ function addRoom(parent, item, source, mats) {
 }
 function disposeScene() {
   if (!scene) return;
-  floors = []; labels = []; wallMaterials.clear(); roofs = []; doorLeaves = [];
+  floors = []; labels = []; wallMaterials.clear(); roofs = []; doorLeaves = []; tapeLabels = [];
   finishTextures.forEach(texture=>texture.dispose()); finishTextures=[];
   scene.traverse(o => {
     if (o.geometry) o.geometry.dispose();
@@ -907,6 +994,8 @@ function buildScene() {
     recess: new THREE.MeshStandardMaterial({ color: 0xf3efe6, emissive: 0x212120, roughness: 1, side: THREE.BackSide }),
     cornice: new THREE.MeshStandardMaterial({ color: 0xf6f3ec, emissive: 0x141311, roughness: 0.8, side: THREE.DoubleSide }),
     light: new THREE.MeshBasicMaterial({ color: 0xffc04d }),
+    tapeDone: new THREE.MeshBasicMaterial({ color: 0x1fa34a }), tapeLeft: new THREE.MeshBasicMaterial({ color: 0xf26a1b }),
+    block: mat(0xe9e4d9), gkl: mat(0x5b7ea6),
     glass: new THREE.MeshStandardMaterial({ color: 0x6fb2e0, transparent: true, opacity: 0.5, roughness: 0.75 }),
   };
   wallMaterials.add(mats.wall);
@@ -943,6 +1032,7 @@ function setInside(on) {
   inside = on; walk = null; look = null;
   if (controls) controls.enabled = !on;
   labels.forEach(l => { l.visible = !on; });
+  tapeLabels.forEach(l => { l.visible = on; });
   doorLeaves.forEach(leaf => { leaf.visible = !on; });
   // внутри — ровный «комнатный» свет: солнце сквозь потолок не слепит пол, потолок не тёмный
   if (lights) {
@@ -956,7 +1046,7 @@ function setInside(on) {
   if (camera) { camera.fov = on ? 70 : 45; camera.updateProjectionMatrix(); }
   if (host) {
     host.querySelector('.v3-hint').textContent = on
-      ? 'Осмотреться — ведите пальцем · Перейти — коснитесь пола · Выйти — «Обзор»'
+      ? 'Осмотреться — ведите пальцем · Перейти — коснитесь пола · ' + (tapeLabels.length ? 'Что за лента — коснитесь номера · ' : '') + 'Выйти — «Обзор»'
       : 'Повернуть — одним пальцем · Приблизить — двумя пальцами · Сдвинуть — двумя пальцами';
     const b = host.querySelector('[data-view="inside"]'); if (b) b.classList.toggle('on', on);
   }
@@ -994,7 +1084,15 @@ function walkTo(clientX, clientY) {
   const r = renderer.domElement.getBoundingClientRect();
   const ray = raycaster();
   ray.setFromCamera(new THREE.Vector2((clientX - r.left) / r.width * 2 - 1, -(clientY - r.top) / r.height * 2 + 1), camera);
-  const hit = ray.intersectObjects(scene.children, true).find(h => h.object.isMesh && h.object.visible && !h.object.userData.walkThroughTrim);
+  const hits = ray.intersectObjects(scene.children, true);
+  const solid = hits.find(h => h.object.isMesh && h.object.visible && !h.object.userData.walkThroughTrim);
+  const tag = hits.find(h => h.object.userData.tape && h.object.visible && (!solid || h.distance <= solid.distance));
+  if (tag) {
+    const t = tag.object.userData.tape;
+    host.querySelector('.v3-hint').textContent = `№ ${t.n} · ${t.name} · ${t.done ? 'поклеено' : 'осталось'}`;
+    return;
+  }
+  const hit = hits.find(h => h.object.isMesh && h.object.visible && !h.object.userData.walkThroughTrim);
   if (!hit || floors.indexOf(hit.object) < 0) return;
   const from = camera.position.clone();
   const dir = new THREE.Vector3(hit.point.x - from.x, 0, hit.point.z - from.z);
@@ -1111,6 +1209,12 @@ async function open3D(model) {
     }
     host.insertBefore(legend,host.querySelector('.v3-hint'));
   }
+  if (tapeLabels.length) {
+    const legend = document.createElement('div');
+    legend.className = 'v3-legend';
+    legend.innerHTML = '<span class="v3-tape-done">Лента поклеена</span><span class="v3-tape-left">Осталось поклеить</span>';
+    host.insertBefore(legend, host.querySelector('.v3-hint'));
+  }
   host.querySelector('[data-close]').onclick = close3D;
   host.querySelector('[data-view="top"]').onclick = topView;
   host.querySelector('[data-view="reset"]').onclick = buildScene;
@@ -1170,6 +1274,7 @@ window.v3WallTrimParts = v3WallTrimParts;
 window.v3OpeningParts = v3OpeningParts;   // для проверок
 window.v3CeilStrips = v3CeilStrips;
 window.v3Levels = v3Levels;
+window.v3Tapes = v3Tapes;
 window.v3Debug = () => ({ camera, set: (x, z, y, p) => { camera.position.set(x, EYE, z); yaw = y; pitch = p; placeEye(); } });
 window.open3D = open3D;
 window.close3D = close3D;
@@ -1187,6 +1292,8 @@ style.textContent = `
 #interactive3DPanel .v3-finish-decor::before{background:repeating-linear-gradient(145deg,#c7a687 0 3px,#b99778 3px 4px)}
 #interactive3DPanel .v3-finish-wallpaper::before{background:repeating-linear-gradient(90deg,#e4cabb 0 3px,#c7a897 3px 4px)}
 #interactive3DPanel .v3-finish-tile::before{background:repeating-linear-gradient(45deg,#607360 0 3px,#a8986f 3px 4px)}
+#interactive3DPanel .v3-legend .v3-tape-done::before{background:#1fa34a}
+#interactive3DPanel .v3-legend .v3-tape-left::before{background:#f26a1b}
 #interactive3DPanel .v3-stage{flex:1 1 0;min-height:0;position:relative;overflow:hidden;touch-action:none}
 #interactive3DPanel canvas{position:absolute;inset:0;display:block;width:100%;height:100%;outline:none}
 #interactive3DPanel .v3-hint{background:#fff;border-top:1px solid #dfe3e8;padding:9px 12px;color:#5d6878;font-size:12px;line-height:1.4}
