@@ -12,7 +12,7 @@ const ORBIT_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/contro
 let renderer, scene, camera, controls, frame, host, resizeObserver, dirty = false;
 let threeReady = null;
 let activeModel = null;
-let lights = null, wallMaterials = new Set(), roofs = [], doorLeaves = [], tapeLabels = [], finishTextures = [];
+let lights = null, wallMaterials = new Set(), roofs = [], doorLeaves = [], tapeLabels = [], paints = [], finishTextures = [];
 let inside = false, floors = [], labels = [], yaw = 0, pitch = 0, walk = null, look = null;
 const EYE = 1.6;
 const WALL = 0.12;
@@ -567,6 +567,75 @@ function v3AddBlocks(parent, room, mats) {
     addBox(parent, r[2] - r[0], z[1] - z[0], r[3] - r[1], (r[0] + r[2]) / 2 + plan.x, (z[0] + z[1]) / 2, (r[1] + r[3]) / 2 + plan.y, 0, e.gkl ? mats.gkl : mats.block);
   });
 }
+// Что посчитано в счетах: measure.paint3d — прозрачная раскраска поверх стен и потолка, только для 3D.
+// { s: 'm2' | 'pm', name, … } и одно из: wall — номер стены с единицы (проёмы вырезаются); arc — скруглённый угол round3d
+// с этим номером; path: [[x, y], …] и z: [низ, верх] — вертикальная полоса; ceil: [[x, y], …], z и hole — кусок потолка;
+// arch и side — стена над аркой. Координаты — как на чертеже замера.
+// Прямоугольники стены от t0 до t1 и от z0 до z1 за вычетом проёмов: [[t0, t1, z0, z1], …]
+function v3PaintRects(t0, t1, z0, z1, parts) {
+  const xs = [...new Set([t0, t1, ...parts.flatMap(p => [p.a0, p.a1])])].filter(x => x >= t0 && x <= t1).sort((a, b) => a - b), out = [];
+  for (let i = 1; i < xs.length; i++) {
+    const a = xs[i - 1], b = xs[i], mid = (a + b) / 2;
+    if (b - a < 0.002) continue;
+    let z = z0;
+    parts.filter(p => p.a0 < mid && p.a1 > mid).sort((p, q) => p.y0 - q.y0).forEach(p => {
+      if (p.y0 - z > 0.002) out.push([a, b, z, Math.min(z1, p.y0)]);
+      z = Math.max(z, p.y1);
+    });
+    if (z1 - z > 0.002) out.push([a, b, z, z1]);
+  }
+  return out;
+}
+function v3AddPaint(parent, room, item, pts, round, lv, mats) {
+  const list = room?.measure?.paint3d, plan = room?.plan;
+  if (!Array.isArray(list) || !plan) return;
+  const D = WALL / 2 + 0.006, n = pts.length, sign = flatArea2(pts) > 0 ? 1 : -1;
+  const dir = i => { const a = pts[(i + n) % n], b = pts[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[0] - a[0]) / l, (b[1] - a[1]) / l, l]; };
+  const poly = p => Array.isArray(p) && p.length >= 2 && p.every(q => Array.isArray(q) && q.length === 2 && q.every(v => Number.isFinite(Number(v)))) ? p.map(q => [Number(q[0]) + plan.x, Number(q[1]) + plan.y]) : null;
+  list.slice(0, 300).forEach(e => {
+    if (!e || typeof e !== 'object') return;
+    const pos = [], quad = (p, q, z0, z1) => pos.push(p[0], z0, p[1], q[0], z0, q[1], q[0], z1, q[1], p[0], z0, p[1], q[0], z1, q[1], p[0], z1, p[1]);
+    let geo = null, y = 0;
+    const z = Array.isArray(e.z) ? e.z.map(Number) : [0, wallHeightOf(room.measure, 0) || 2.7];
+    if (Number.isInteger(e.wall) && e.wall >= 1 && e.wall <= n) {
+      const i = e.wall - 1, [ux, uy, len] = dir(i), turn = k => { const p = dir(k - 1), q = dir(k); return (p[0] * q[1] - p[1] * q[0]) * sign; };
+      // внутренний угол укорачивает лицо стены, наружный — удлиняет
+      const cut = round.cuts[i], t0 = cut[0] || Math.sign(turn(i)) * D * (Math.abs(turn(i)) > 0.1), t1 = len - (cut[1] || Math.sign(turn(i + 1)) * D * (Math.abs(turn(i + 1)) > 0.1));
+      const at = t => [pts[i][0] + ux * t - uy * sign * D, pts[i][1] + uy * t + ux * sign * D];
+      const parts = (item.openings || []).filter(o => o && Number(o.wall) === i).flatMap(o => v3OpeningParts(o, len, z[1], lv) || []);
+      v3PaintRects(t0, t1, z[0], z[1], parts).forEach(([a, b, z0, z1]) => quad(at(a), at(b), z0, z1));
+    } else if (Number.isInteger(e.arc) && round.arcs.has(e.arc - 1)) {
+      const arc = round.arcs.get(e.arc - 1), off = arc.map((p, k) => {
+        const a = arc[Math.max(0, k - 1)], b = arc[Math.min(arc.length - 1, k + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        return [p[0] - (b[1] - a[1]) / l * sign * D, p[1] + (b[0] - a[0]) / l * sign * D];
+      });
+      for (let k = 1; k < off.length; k++) quad(off[k - 1], off[k], z[0], z[1]);
+    } else if (Number.isInteger(e.arch) && lv?.arches?.[e.arch]) {
+      const ar = v3FitArch(lv.arches[e.arch], pts), W = Math.hypot(ar.b[0] - ar.a[0], ar.b[1] - ar.a[1]);
+      const ux = (ar.b[0] - ar.a[0]) / W, uy = (ar.b[1] - ar.a[1]) / W, k = (e.side < 0 ? -1 : 1) * (ar.t / 2 + 0.006);
+      const at = d => [ar.a[0] + ux * d - uy * k, ar.a[1] + uy * d + ux * k], head = v3ArchHead(W, ar.top, Math.min(ar.r, W / 2));
+      for (let j = 1; j < head.length; j++) {
+        const [d0, h0] = head[j - 1], [d1, h1] = head[j], p = at(d0), q = at(d1);
+        if (Math.abs(d1 - d0) > 1e-4) pos.push(p[0], h0, p[1], q[0], h1, q[1], q[0], z[1], q[1], p[0], h0, p[1], q[0], z[1], q[1], p[0], z[1], p[1]);
+      }
+    } else if (poly(e.path) && Array.isArray(e.z)) {
+      const p = poly(e.path);
+      for (let k = 1; k < p.length; k++) quad(p[k - 1], p[k], z[0], z[1]);
+    } else if (poly(e.ceil) && e.ceil.length >= 3 && Number.isFinite(Number(e.z))) {
+      const shape = v3Shape(poly(e.ceil)), hole = poly(e.hole);
+      if (hole && hole.length >= 3) shape.holes.push(v3Path(hole));
+      geo = new THREE.ShapeGeometry(shape); y = Number(e.z);
+    }
+    if (!geo) {
+      if (!pos.length || !pos.every(Number.isFinite)) return;
+      geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    }
+    const mesh = new THREE.Mesh(geo, e.s === 'pm' ? mats.paintPm : mats.paintM2);
+    if (y) { mesh.rotation.x = -Math.PI / 2; mesh.position.y = y; }
+    mesh.userData = { walkThroughTrim: true, paint: { name: String(e.name || '').slice(0, 120), pm: e.s === 'pm' } };
+    parent.add(mesh); paints.push(mesh);
+  });
+}
 function v3CeilStrips(room) {
   const m = room && room.measure, plan = room && room.plan;
   const els = m && Array.isArray(m.ceilEls) ? m.ceilEls : [];
@@ -946,6 +1015,7 @@ function addRoom(parent, item, source, mats) {
   v3CeilingTrim(parent,source,FIELD,mats.trim);
   v3AddGklScreens(parent,source,FIELD,mats);
   v3AddBlocks(parent,source,mats);
+  v3AddPaint(parent,source,item,pts,round,lv,mats);
   const mid = flatLabelPoint(pts);
   v3AddTapes(parent,v3Tapes(source,item.pts,pts,lv),mats,(x,z)=>{
     // в длинной комнате — к ближайшему свободному месту, а не к её далёкой середине
@@ -970,7 +1040,7 @@ function addRoom(parent, item, source, mats) {
 }
 function disposeScene() {
   if (!scene) return;
-  floors = []; labels = []; wallMaterials.clear(); roofs = []; doorLeaves = []; tapeLabels = [];
+  floors = []; labels = []; wallMaterials.clear(); roofs = []; doorLeaves = []; tapeLabels = []; paints = [];
   finishTextures.forEach(texture=>texture.dispose()); finishTextures=[];
   scene.traverse(o => {
     if (o.geometry) o.geometry.dispose();
@@ -1020,6 +1090,8 @@ function buildScene() {
     cornice: new THREE.MeshStandardMaterial({ color: 0xf6f3ec, emissive: 0x141311, roughness: 0.8, side: THREE.DoubleSide }),
     light: new THREE.MeshBasicMaterial({ color: 0xffc04d }),
     tapeDone: new THREE.MeshBasicMaterial({ color: 0x1fa34a }), tapeLeft: new THREE.MeshBasicMaterial({ color: 0xf26a1b }),
+    paintM2: new THREE.MeshBasicMaterial({ color: 0x1f66e0, transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false }),
+    paintPm: new THREE.MeshBasicMaterial({ color: 0x9a2fd0, transparent: true, opacity: 0.40, side: THREE.DoubleSide, depthWrite: false }),
     block: mat(0xe9e4d9), gkl: mat(0x5b7ea6),
     glass: new THREE.MeshStandardMaterial({ color: 0x6fb2e0, transparent: true, opacity: 0.5, roughness: 0.75 }),
   };
@@ -1071,7 +1143,7 @@ function setInside(on) {
   if (camera) { camera.fov = on ? 70 : 45; camera.updateProjectionMatrix(); }
   if (host) {
     host.querySelector('.v3-hint').textContent = on
-      ? 'Осмотреться — ведите пальцем · Перейти — коснитесь пола · ' + (tapeLabels.length ? 'Что за лента — коснитесь номера · ' : '') + 'Выйти — «Обзор»'
+      ? 'Осмотреться — ведите пальцем · Перейти — коснитесь пола · ' + (tapeLabels.length ? 'Что за лента — коснитесь номера · ' : '') + (paints.length ? 'Что посчитано — коснитесь стены · ' : '') + 'Выйти — «Обзор»'
       : 'Повернуть — одним пальцем · Приблизить — двумя пальцами · Сдвинуть — двумя пальцами';
     const b = host.querySelector('[data-view="inside"]'); if (b) b.classList.toggle('on', on);
   }
@@ -1115,6 +1187,12 @@ function walkTo(clientX, clientY) {
   if (tag) {
     const t = tag.object.userData.tape;
     host.querySelector('.v3-hint').textContent = `№ ${t.n} · ${t.name} · ${t.done ? 'поклеено' : 'осталось'}`;
+    return;
+  }
+  const shade = hits.find(h => h.object.userData.paint && h.object.visible && (!solid || h.distance <= solid.distance));
+  if (shade) {
+    const p = shade.object.userData.paint;
+    host.querySelector('.v3-hint').textContent = `${p.name} · посчитано${p.pm ? ' в пог. м' : ' в м²'}`;
     return;
   }
   const hit = hits.find(h => h.object.isMesh && h.object.visible && !h.object.userData.walkThroughTrim);
@@ -1234,6 +1312,17 @@ async function open3D(model) {
     }
     host.insertBefore(legend,host.querySelector('.v3-hint'));
   }
+  if (paints.length) {
+    const legend = document.createElement('div');
+    legend.className = 'v3-legend';
+    legend.innerHTML = '<span class="v3-paint-m2">Посчитано, м²</span><span class="v3-paint-pm">Посчитано, пог. м</span><button type="button" class="v3-paint-btn">Скрыть</button>';
+    legend.querySelector('button').onclick = e => {
+      const on = !paints[0]?.visible;
+      paints.forEach(p => { p.visible = on; });
+      e.target.textContent = on ? 'Скрыть' : 'Показать';
+    };
+    host.insertBefore(legend, host.querySelector('.v3-hint'));
+  }
   if (tapeLabels.length) {
     const legend = document.createElement('div');
     legend.className = 'v3-legend';
@@ -1300,6 +1389,7 @@ window.v3OpeningParts = v3OpeningParts;   // для проверок
 window.v3CeilStrips = v3CeilStrips;
 window.v3Levels = v3Levels;
 window.v3Tapes = v3Tapes;
+window.v3PaintRects = v3PaintRects;
 window.v3RoundCorners = v3RoundCorners;
 window.v3Debug = () => ({ camera, set: (x, z, y, p) => { camera.position.set(x, EYE, z); yaw = y; pitch = p; placeEye(); } });
 window.open3D = open3D;
@@ -1318,6 +1408,9 @@ style.textContent = `
 #interactive3DPanel .v3-finish-decor::before{background:repeating-linear-gradient(145deg,#c7a687 0 3px,#b99778 3px 4px)}
 #interactive3DPanel .v3-finish-wallpaper::before{background:repeating-linear-gradient(90deg,#e4cabb 0 3px,#c7a897 3px 4px)}
 #interactive3DPanel .v3-finish-tile::before{background:repeating-linear-gradient(45deg,#607360 0 3px,#a8986f 3px 4px)}
+#interactive3DPanel .v3-legend .v3-paint-m2::before{background:#8fb0ea}
+#interactive3DPanel .v3-legend .v3-paint-pm::before{background:#c58be0}
+#interactive3DPanel .v3-paint-btn{border:1px solid #cfd6df;border-radius:8px;background:#fff;color:#1d2733;font:inherit;padding:4px 10px}
 #interactive3DPanel .v3-legend .v3-tape-done::before{background:#1fa34a}
 #interactive3DPanel .v3-legend .v3-tape-left::before{background:#f26a1b}
 #interactive3DPanel .v3-stage{flex:1 1 0;min-height:0;position:relative;overflow:hidden;touch-action:none}
