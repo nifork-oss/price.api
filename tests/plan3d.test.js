@@ -195,3 +195,15 @@ test('раскраска посчитанного: дверь и окно выр
   assert.ok(res.every(([a, b, c, d]) => b > a && d > c));
   assert.deepStrictEqual(run('v3PaintRects(0.1, 2, 0, 3, [])'), [[0.1, 2, 0, 3]]);
 });
+
+test('ниши углом «Г»: вторая без общей части, стенка не перегораживает соседнюю', () => {
+  const run = setup();
+  const area = list => r(list.reduce((s, p) => s + (p[2][0] - p[0][0]) * (p[2][1] - p[0][1]), 0));
+  const a = '[[4, 0], [4.2, 0], [4.2, 3], [4, 3]]', b = '[[3, 2.8], [4.2, 2.8], [4.2, 3], [3, 3]]';
+  assert.strictEqual(area(run(`v3PolyMinusNiches(${b}, [${a}])`)), 0.2);
+  assert.strictEqual(run(`v3PolyMinusNiches(${b}, [])`).length, 1);
+  // не по осям — без изменений
+  assert.strictEqual(run(`v3PolyMinusNiches([[0, 0], [1, 1], [0, 2], [-1, 1]], [${a}])`).length, 1);
+  assert.deepStrictEqual(run(`v3SegOutside([4, 0], [4, 3], [${b}])`).map(q => q.map(p => p.map(r))), [[[4, 0], [4, 2.8]]]);
+  assert.deepStrictEqual(run('v3SegOutside([0, 0], [1, 0], [])'), [[[0, 0], [1, 0]]]);
+});
