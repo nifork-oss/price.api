@@ -230,8 +230,11 @@ function v3Levels(room) {
     const rect = ceilRecessRect(e);
     if (rect) {
       const [x0, y0, x1, y1] = rect;
-      const pts = v3RoundRect(x0 + plan.x, y0 + plan.y, x1 + plan.x, y1 + plan.y, v3Num(e.r));
-      return { pts, h, cornice: e.cornice === true, profile: e.corniceMm };
+      const at = d => v3RoundRect(x0 + plan.x - d, y0 + plan.y - d, x1 + plan.x + d, y1 + plan.y + d, v3Num(e.r) && v3Num(e.r) + d);
+      const pts = at(0);
+      // теневой зазор: наружный лист борта не доходит до верха на gap, внутренний — глубже на толщину листа gapDepth
+      const g = Math.min(v3Num(e.gap), h / 2), gap = g > 0 ? { h: g, pts: at(Math.min(0.1, v3Num(e.gapDepth) || 0.0125)) } : null;
+      return { pts, h, ...(gap && { gap }), cornice: e.cornice === true, profile: e.corniceMm };
     }
     const p = poly(e && e.pts);
     return p ? { pts: p, h } : null;
@@ -1039,11 +1042,19 @@ function addRoom(parent, item, source, mats) {
     const solid = (poly, y0, h, material) => {
       const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(v3Shape(poly), { depth: h, bevelEnabled: false }), material);
       mesh.rotation.x = -Math.PI / 2; mesh.position.y = y0; parent.add(mesh);
-      if (material === mats.recess) roofs.push(mesh);
+      if (material === mats.recess || Array.isArray(material)) roofs.push(mesh);
     };
     if (up > 0) lv.low.forEach(poly => solid(poly, CH, up, mats.ceilBox));       // зоны ниже поля (прихожая)
     lv.recess.forEach(r => {
-      solid(r.pts, FIELD, r.h, mats.recess);
+      if (r.gap) {
+        // борт без верха, над ним — потолок пошире на глубину зазора с тёмной кромкой
+        solid(r.pts, FIELD, r.h - r.gap.h, [mats.none, mats.recess]);
+        solid(r.gap.pts, FIELD + r.h - r.gap.h, r.gap.h, [mats.recess, mats.gap]);
+        // снизу внутренний лист закрыт наружным: видна тень на потолке в самой канавке
+        const ring = v3Shape(r.gap.pts); ring.holes.push(v3Path(r.pts));
+        const shadow = new THREE.Mesh(new THREE.ShapeGeometry(ring), mats.gap);
+        shadow.rotation.x = -Math.PI / 2; shadow.position.y = FIELD + r.h - 0.001; parent.add(shadow);
+      } else solid(r.pts, FIELD, r.h, mats.recess);
       if (r.cornice) v3Cornice(parent,r.pts,[],{profile:r.profile,low:[]},FIELD+r.h,mats,0,r.h);
     });
     if (up > 0 && lv.cornice) {
@@ -1127,6 +1138,8 @@ function buildScene() {
     ceilEdge: new THREE.MeshStandardMaterial({ color: 0xd9d4ca, roughness: 1 }),
     ceilBox: new THREE.MeshStandardMaterial({ color: 0xdcd6cb, roughness: 1, side: THREE.DoubleSide }),
     recess: new THREE.MeshStandardMaterial({ color: 0xf3efe6, emissive: 0x212120, roughness: 1, side: THREE.BackSide }),
+    gap: new THREE.MeshBasicMaterial({ color: 0x4a4640, side: THREE.BackSide }),   // теневой зазор
+    none: new THREE.MeshBasicMaterial({ visible: false }),
     cornice: new THREE.MeshStandardMaterial({ color: 0xf6f3ec, emissive: 0x141311, roughness: 0.8, side: THREE.DoubleSide }),
     light: new THREE.MeshBasicMaterial({ color: 0xffc04d }),
     tapeDone: new THREE.MeshBasicMaterial({ color: 0x1fa34a }), tapeLeft: new THREE.MeshBasicMaterial({ color: 0xf26a1b }),
