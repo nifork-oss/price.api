@@ -472,6 +472,27 @@ function addDoorLeaf(parent, a, b, t0, t1, h, inner, material) {
 }
 // Полосы ниш и коробов комнаты в координатах плана квартиры:
 // [{ type: 'niche' | 'box', h, light, poly: [s0, s1, b, a], cutA, cutB }]
+// Скруглённые углы стен — только в 3D: measure.round3d = [{ wall: 8, r: 0.2 }] — угол, с которого начинается стена 8 (с единицы).
+// Радиус — по оси стены, не больше почти половины соседних стен. Номера стен не меняются: стены укорочены (cuts), угол — дугой (arcs).
+function v3RoundCorners(pts, list) {
+  const n = pts.length, cuts = pts.map(() => [0, 0]), arcs = new Map();
+  (Array.isArray(list) ? list : []).forEach(e => {
+    const i = Number(e?.wall) - 1;
+    if (!Number.isInteger(i) || i < 0 || i >= n || arcs.has(i)) return;
+    const a = pts[(i + n - 1) % n], b = pts[i], c = pts[(i + 1) % n];
+    const l1 = Math.hypot(b[0] - a[0], b[1] - a[1]), l2 = Math.hypot(c[0] - b[0], c[1] - b[1]);
+    if (l1 < 0.05 || l2 < 0.05) return;
+    const u = [(b[0] - a[0]) / l1, (b[1] - a[1]) / l1], v = [(c[0] - b[0]) / l2, (c[1] - b[1]) / l2];
+    const turn = Math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]), half = Math.tan(Math.abs(turn) / 2);
+    if (Math.abs(turn) < 0.1 || Math.abs(turn) > 2.6) return;
+    const t = Math.min(v3Num(e.r) * half, l1 * 0.45, l2 * 0.45), r = t / half, k = Math.sign(turn);
+    if (!(t > 0.01)) return;
+    const from = [b[0] - u[0] * t, b[1] - u[1] * t], o = [from[0] - u[1] * k * r, from[1] + u[0] * k * r], a0 = Math.atan2(from[1] - o[1], from[0] - o[0]);
+    arcs.set(i, Array.from({ length: 13 }, (_, j) => [o[0] + Math.cos(a0 + turn * j / 12) * r, o[1] + Math.sin(a0 + turn * j / 12) * r]));
+    cuts[(i + n - 1) % n][1] = t; cuts[i][0] = t;
+  });
+  return { cuts, arcs, poly: pts.flatMap((p, i) => arcs.get(i) || [p]) };
+}
 // Ленты из замера: measure.tapes3d = [{ n: 1, done: true, name: 'Холл, угол', p: [[x, y, высота], …] }], у арки вместо p —
 // arch: номер арки с нуля и side: ±1 (сторона). Точки — как на чертеже замера, от его первого угла; лежащие на стене
 // сдвигаются на её лицевую грань. Возвращает точки в координатах плана квартиры.
@@ -819,10 +840,8 @@ function addRoom(parent, item, source, mats) {
   const lv = v3Levels(source);
   const pts = v3FlushArches(item.pts || [], lv?.arches);
   if (pts.length < 3 || !item.closed) return;
-  const shape = new THREE.Shape();
-  shape.moveTo(pts[0][0], -pts[0][1]);
-  for (let i = 1; i < pts.length; i++) shape.lineTo(pts[i][0], -pts[i][1]);
-  shape.closePath();
+  const round = v3RoundCorners(pts, source?.measure?.round3d);
+  const shape = v3Shape(round.poly);
   const floor = new THREE.Mesh(new THREE.ShapeGeometry(shape),v3FloorMaterial(mats,source?.measure?.finish3d?.floor));
   floor.rotation.x = -Math.PI / 2; floor.position.y = 0.01; floor.receiveShadow = true;
   parent.add(floor); floors.push(floor);
@@ -853,6 +872,7 @@ function addRoom(parent, item, source, mats) {
     const finish=v3WallFinish(trimMeasure,i);
     const wall=v3WallMaterial(mats,finish.wall), lower=v3WallMaterial(mats,finish.lower);
     const wallAt=(s,e,lo,hi)=>{
+      s=Math.max(s,round.cuts[i][0]); e=Math.min(e,len-round.cuts[i][1]);
       const joins=v3WallJoins(pts,i);
       if (finish.split>lo) wallSegment(parent,a,b,s,e,lo,Math.min(hi,finish.split),WALL,lower,joins);
       for (const section of v3WallSections(trimMeasure,i,s,e)) {
@@ -892,8 +912,13 @@ function addRoom(parent, item, source, mats) {
   if (up > 0) for (let i = 0; i < pts.length; i++) {
     const a = pts[i], b = pts[(i + 1) % pts.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
     const H = Math.max(1.8, Math.min(6, wallHeightOf(m, i) || 2.7));
-    if (len >= 0.03 && H < FIELD) wallSegment(parent, a, b, 0, len, H - 0.01, FIELD, WALL, v3WallMaterial(mats,v3WallFinish(trimMeasure,i).wall), v3WallJoins(pts, i));
+    if (len >= 0.03 && H < FIELD) wallSegment(parent, a, b, round.cuts[i][0], len - round.cuts[i][1], H - 0.01, FIELD, WALL, v3WallMaterial(mats,v3WallFinish(trimMeasure,i).wall), v3WallJoins(pts, i));
   }
+  round.arcs.forEach((arc, i) => {
+    const at = round.poly.indexOf(arc[0]), H = Math.max(FIELD, Math.max(1.8, Math.min(6, wallHeightOf(m, i) || 2.7)));
+    for (let k = 1; k < arc.length; k++) wallSegment(parent, arc[k - 1], arc[k], 0, Math.hypot(arc[k][0] - arc[k - 1][0], arc[k][1] - arc[k - 1][1]), 0, H, WALL,
+      v3WallMaterial(mats,v3WallFinish(trimMeasure,i).wall), v3WallJoins(round.poly, (at + k - 1) % round.poly.length));
+  });
   strips.filter(st => st.type === 'niche').forEach(st => shape.holes.push(v3Path(v3Inset(st.poly, 0.004))));
   if (lv) lv.recess.forEach(r => shape.holes.push(v3Path(r.pts)));
   const ceil = new THREE.Mesh(new THREE.ShapeGeometry(shape), mats.ceil);
@@ -914,7 +939,7 @@ function addRoom(parent, item, source, mats) {
     });
     if (up > 0 && lv.cornice) {
       const fasciaHeight=lv.low.length || strips.some(st=>st.type==='box') ? FIELD-CH : 0;
-      v3Cornice(parent,pts,strips,lv,FIELD,mats,WALL/2,fasciaHeight);
+      v3Cornice(parent,round.poly,strips,lv,FIELD,mats,WALL/2,fasciaHeight);
     }
     lv.arches.forEach(ar => v3Arch(parent, v3FitArch(ar, pts), FIELD, mats.wall));
   }
@@ -1275,6 +1300,7 @@ window.v3OpeningParts = v3OpeningParts;   // для проверок
 window.v3CeilStrips = v3CeilStrips;
 window.v3Levels = v3Levels;
 window.v3Tapes = v3Tapes;
+window.v3RoundCorners = v3RoundCorners;
 window.v3Debug = () => ({ camera, set: (x, z, y, p) => { camera.position.set(x, EYE, z); yaw = y; pitch = p; placeEye(); } });
 window.open3D = open3D;
 window.close3D = close3D;

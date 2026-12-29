@@ -176,3 +176,14 @@ test('окно exact3d — до самого угла, а не 90% стены', 
   assert.strictEqual(r(run(`v3OpeningParts({ ${w} }, 2.89, 3.35)`)[0].a1), 2.601);
   assert.deepStrictEqual(round(run(`v3OpeningParts({ ${w}, exact3d: true }, 2.89, 3.35)`)), [{ a0: 0, a1: 2.89, y0: 0.91, y1: 3.24, kind: 'window' }]);
 });
+
+test('скруглённый угол: стены укорочены на радиус, номера те же, дуга касается обеих', () => {
+  const run = setup();
+  const code = list => `(x => ({ cuts: x.cuts, poly: x.poly }))(v3RoundCorners([[0, 0], [4, 0], [4, 3], [0, 3]], ${list}))`;
+  const res = run(code('[{ wall: 2, r: 0.2 }, { wall: 9, r: 1 }, null]'));
+  assert.deepStrictEqual(res.cuts.map(c => c.map(r)), [[0, 0.2], [0.2, 0], [0, 0], [0, 0]]);
+  assert.strictEqual(res.poly.length, 3 + 13);
+  assert.deepStrictEqual([res.poly[1].map(r), res.poly[13].map(r)], [[3.8, 0], [4, 0.2]]);
+  assert.ok(res.poly.slice(1, 14).every(p => r(Math.hypot(p[0] - 3.8, p[1] - 0.2)) === 0.2));
+  assert.strictEqual(run(code('undefined')).poly.length, 4);
+});
