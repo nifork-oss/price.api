@@ -207,3 +207,13 @@ test('ниши углом «Г»: вторая без общей части, с�
   assert.deepStrictEqual(run(`v3SegOutside([4, 0], [4, 3], [${b}])`).map(q => q.map(p => p.map(r))), [[[4, 0], [4, 2.8]]]);
   assert.deepStrictEqual(run('v3SegOutside([0, 0], [1, 0], [])'), [[[0, 0], [1, 0]]]);
 });
+
+test('теневой зазор у углубления: потолок шире борта на толщину листа, без gap — как раньше', () => {
+  const run = setup();
+  const lv = e => run(`v3Levels({ plan: { x: 1, y: 0 }, measure: { ceil3d: { recess: [${e}] } } }).recess[0]`);
+  const a = lv('{ rect: [0, 0, 5, 3], r: 0.5, h: 0.05, gap: 0.01 }');
+  const span = (p, i) => [Math.min(...p.map(q => q[i])), Math.max(...p.map(q => q[i]))].map(v => Math.round(v * 1e4) / 1e4);
+  assert.strictEqual(a.gap.h, 0.01);
+  assert.deepStrictEqual([span(a.pts, 0), span(a.gap.pts, 0), span(a.gap.pts, 1)], [[1, 6], [0.9875, 6.0125], [-0.0125, 3.0125]]);
+  assert.strictEqual(lv('{ rect: [0, 0, 5, 3], h: 0.05 }').gap, undefined);
+});
