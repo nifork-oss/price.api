@@ -687,23 +687,25 @@ function v3Inset(pts, d) {
   const cx = pts.reduce((a, q) => a + q[0], 0) / pts.length, cy = pts.reduce((a, q) => a + q[1], 0) / pts.length;
   return pts.map(([x, y]) => { const l = Math.hypot(cx - x, cy - y) || 1; return [x + (cx - x) / l * d, y + (cy - y) / l * d]; });
 }
-// Треки на потолке: measure.tracks3d = [{ p: [[x, y], …], w }] — ломаная в метрах, только для 3D, на расчёт не влияет
+// Треки на потолке: measure.tracks3d = [{ p: [[x, y], …], w, flush }] — ломаная в метрах, flush — встроенный заподлицо, только для 3D, на расчёт не влияет
 function v3Tracks(room) {
   const list = room?.measure?.tracks3d, plan = room?.plan;
   if (!Array.isArray(list) || !plan) return [];
   return list.slice(0, 20).map(e => {
     const p = Array.isArray(e?.p) ? e.p.map(q => Array.isArray(q) ? [Number(q[0]) + plan.x, Number(q[1]) + plan.y] : [NaN, NaN]) : [];
-    return p.length >= 2 && p.every(q => q.every(Number.isFinite)) ? { p, w: Math.min(0.2, v3Num(e.w) || 0.03) } : null;
+    return p.length >= 2 && p.every(q => q.every(Number.isFinite)) ? { p, w: Math.min(0.2, v3Num(e.w) || 0.03), flush: e.flush === true } : null;
   }).filter(Boolean);
 }
 function v3AddTracks(parent, room, y, mats) {
-  v3Tracks(room).forEach(({ p, w }) => {
+  v3Tracks(room).forEach(({ p, w, flush }) => {
+    // встроенный — тонкая полоса сразу под раскраской потолка (она на 7 мм ниже него), накладной выступает на 15 мм
+    const h = flush ? 0.001 : 0.015, top = flush ? y - 0.0075 : y;
     for (let i = 1; i < p.length; i++) {
       const [a, b] = [p[i - 1], p[i]], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
       if (len < 0.01) continue;
       // углы закрыты: каждый кусок длиннее на половину ширины с обеих сторон
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(len + w, 0.015, w), mats.track);
-      mesh.position.set((a[0] + b[0]) / 2, y - 0.0075, (a[1] + b[1]) / 2);
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(len + w, h, w), mats.track);
+      mesh.position.set((a[0] + b[0]) / 2, top - h / 2, (a[1] + b[1]) / 2);
       mesh.rotation.y = -Math.atan2(b[1] - a[1], b[0] - a[0]);
       mesh.userData.walkThroughTrim = true;
       parent.add(mesh);
