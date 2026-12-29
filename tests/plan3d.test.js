@@ -158,3 +158,32 @@ test('фигурная перегородка имеет собственные 
   assert.equal(result[0].depth,0.14);
   assert.deepStrictEqual(result[0].points[0],[0.08,0.83]);
 });
+
+test('ленты в 3D: точки на стене — на лицевой грани, угол — с обеих стен, на потолке посреди комнаты — как есть', () => {
+  const c = loadCalc(['calc-measure.js', 'calc-ruler.js', 'calc-flat.js', 'calc-3d.js']);
+  c.R = { plan: { x: 10, y: 5 }, measure: { tapes3d: [
+    { n: 1, done: true, name: 'Угол', p: [[0, 0, 0], [0, 0, 3]] },
+    { n: 2, p: [[1, 0, 3], [2, 0, 3]] },
+    { n: 3, p: [[1, 1, 3], [2, 1, 3]] },
+    { n: 4, p: [[1, 'x', 3], [2, 1, 3]] }, { n: 5, arch: 0 }, null] } };
+  const t = JSON.parse(vm.runInContext('JSON.stringify(((b) => v3Tapes(R, b, b, null))([[10, 5], [14, 5], [14, 8], [10, 8]]))', c));
+  assert.deepStrictEqual(t.map(e => [e.n, e.done, e.pts[0].map(r)]), [[1, true, [10.06, 5.06, 0]], [2, false, [11, 5.06, 3]], [3, false, [11, 6, 3]]]);
+});
+
+test('окно exact3d — до самого угла, а не 90% стены', () => {
+  const run = setup();
+  const w = 'type: "window", w: "2,89", h: "2,33", sill: "0,91", off: "0"';
+  assert.strictEqual(r(run(`v3OpeningParts({ ${w} }, 2.89, 3.35)`)[0].a1), 2.601);
+  assert.deepStrictEqual(round(run(`v3OpeningParts({ ${w}, exact3d: true }, 2.89, 3.35)`)), [{ a0: 0, a1: 2.89, y0: 0.91, y1: 3.24, kind: 'window' }]);
+});
+
+test('скруглённый угол: стены укорочены на радиус, номера те же, дуга касается обеих', () => {
+  const run = setup();
+  const code = list => `(x => ({ cuts: x.cuts, poly: x.poly }))(v3RoundCorners([[0, 0], [4, 0], [4, 3], [0, 3]], ${list}))`;
+  const res = run(code('[{ wall: 2, r: 0.2 }, { wall: 9, r: 1 }, null]'));
+  assert.deepStrictEqual(res.cuts.map(c => c.map(r)), [[0, 0.2], [0.2, 0], [0, 0], [0, 0]]);
+  assert.strictEqual(res.poly.length, 3 + 13);
+  assert.deepStrictEqual([res.poly[1].map(r), res.poly[13].map(r)], [[3.8, 0], [4, 0.2]]);
+  assert.ok(res.poly.slice(1, 14).every(p => r(Math.hypot(p[0] - 3.8, p[1] - 0.2)) === 0.2));
+  assert.strictEqual(run(code('undefined')).poly.length, 4);
+});
