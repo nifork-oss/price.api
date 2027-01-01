@@ -221,7 +221,8 @@ test('теневой зазор у углубления: потолок шире
 test('трек на потолке: точки сдвинуты на место комнаты, неверные записи пропускаются', () => {
   const run = setup();
   const tr = list => run(`v3Tracks({ plan: { x: 1, y: 2 }, measure: { tracks3d: ${list} } })`);
-  assert.deepStrictEqual(tr('[{ p: [[2, 5], [5, 5], [5, 4]] }]'), [{ p: [[3, 7], [6, 7], [6, 6]], w: 0.03 }]);
+  assert.deepStrictEqual(tr('[{ p: [[2, 5], [5, 5], [5, 4]] }]'), [{ p: [[3, 7], [6, 7], [6, 6]], w: 0.03, flush: false }]);
+  assert.strictEqual(tr('[{ p: [[2, 5], [5, 5]], flush: true }]')[0].flush, true);
   assert.deepStrictEqual(tr('[null, {}, { p: [[1, 1]] }, { p: [[1, "a"], [2, 2]] }]'), []);
   assert.deepStrictEqual(tr('undefined'), []);
 });
