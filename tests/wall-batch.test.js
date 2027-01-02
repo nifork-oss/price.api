@@ -105,3 +105,56 @@ test('частичный обмер можно открыть повторно �
   assert.deepEqual(json('measure.walls'),['4','','','']);
   run('rulerBatchExit()'); assert.equal(run('rlBatch'),null);
 });
+
+test('восемь стен RRLRRLR: схема без пересечения, повороты сохранены при повторном открытии',()=>{
+  const {run,json,shape,measureAll}=setup();
+  const turns=[90,90,-90,90,90,-90,90];
+  shape(turns);
+  assert.equal(run('rlBatch.phase'),'ready');
+  assert.equal(run('measure.walls.length'),8);
+  assert.deepEqual(json('rlBatch.turns'),turns);
+  const scheme=json('rulerBatchScheme(rlBatch.turns)');
+  assert.ok(scheme.closed);
+  assert.ok(run('rulerBatchSimple(rulerBatchScheme(rlBatch.turns).segs)'));
+  // Проверяем направление каждого отрезка, а не только сохранённый массив.
+  let h=0;
+  scheme.segs.forEach((s,i)=>{
+    h+=i?turns[i-1]:0;
+    const rad=h*Math.PI/180,dx=s.x2-s.x1,dy=s.y2-s.y1,len=Math.hypot(dx,dy);
+    assert.ok(len>0 && Math.abs(dx/len-Math.cos(rad))<1e-8 && Math.abs(dy/len-Math.sin(rad))<1e-8);
+  });
+  run('rulerBatchExit(); rulerBatchOpen()');
+  assert.deepEqual(json('rulerBatchScheme(rlBatch.turns)'),scheme);
+  measureAll([6,2,2,2,2,2,2,2]);
+  assert.ok(run('rulerGeometry(measure).closed'));
+  assert.ok(run('rulerBatchSimple(rulerGeometry(measure).segs)'));
+});
+test('зеркальная форма и невозможный двойной обход',()=>{
+  const {run}=setup();
+  assert.ok(run('rulerBatchScheme([-90,-90,90,-90,-90,90,-90]).closed'));
+  assert.equal(run('rulerBatchScheme([90,90,90,90,90,90,90]).closed'),false);
+});
+test('касание несмежных стен в исходной восьмёрке определяется как пересечение',()=>{
+  const {run}=setup();
+  assert.equal(run('rulerBatchSimple(rulerGeometry({shape:"free",walls:Array(8).fill("1"),turns:["R","R","L","R","R","R","L","R"],angles:Array(8).fill("90")}).segs)'),false);
+  assert.ok(run('rulerBatchScheme([0,90,90,90]).closed'));
+});
+test('порядок поворотов со скриншота: вместо касающейся восьмёрки простой контур',()=>{
+  const {run,json}=setup();
+  const t=[90,90,-90,90,90,90,-90];
+  const s=json('rulerBatchScheme('+JSON.stringify(t)+')');
+  assert.ok(s.closed);
+  assert.ok(run('rulerBatchSimple(rulerBatchScheme([90,90,-90,90,90,90,-90]).segs)'));
+});
+test('уточнение формы до замеров: виден порядок, отмена и повторное завершение',()=>{
+  const {run,json,shape}=setup();
+  shape([90,90,-90,90,90,90,-90]);
+  assert.match(run('rulerBatchHtml()'),/6 → 7: ↱ Направо 90°/);
+  run('rulerBatchEditShape(); rulerBatchTurnHistory(false); rulerBatchTurnHistory(false); rulerBatchAddTurn(-90); rulerBatchAddTurn(90); rulerBatchFinishShape()');
+  assert.deepEqual(json('rlBatch.turns'),[90,90,-90,90,90,-90,90]);
+  assert.match(run('rulerBatchHtml()'),/6 → 7: ↰ Налево 90°/);
+  assert.match(run('rulerBatchHtml()'),/7 → 8: ↱ Направо 90°/);
+  run("rulerBatchStart(); laserReceive(6,'fnirsi'); rulerBatchEditShape()");
+  assert.equal(run('rlBatch.phase'),'ready');
+  assert.equal(json('measure.walls')[0],'6');
+});
